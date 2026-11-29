@@ -168,6 +168,21 @@ async def _reload_drill_job(request: Request) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _server_timezone() -> str:
+    """Name of the container's time zone, which is the one job schedules run in.
+
+    The scheduler has no time zone of its own: APScheduler takes its default
+    from tzlocal, which reads the TZ variable. The stored `timezone` setting is
+    not used by anything.
+    """
+    try:
+        from tzlocal import get_localzone_name
+
+        return get_localzone_name() or "UTC"
+    except Exception:
+        return "UTC"
+
+
 @router.get("")
 async def get_settings(db: aiosqlite.Connection = Depends(get_db)):
     """Get all application settings with sensitive values redacted."""
@@ -199,6 +214,7 @@ async def get_settings(db: aiosqlite.Connection = Depends(get_db)):
         "total": len(items),
         "server_name": values.get("server_name", ""),
         "timezone": values.get("timezone", "UTC"),
+        "server_timezone": _server_timezone(),
         "retention_days": _int_setting(values, "retention_days", 30),
         "keep_daily": keep_daily,
         "keep_weekly": keep_weekly,

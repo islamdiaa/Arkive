@@ -395,6 +395,7 @@ const DEMO_SETTINGS = {
   api_key_set: true,
   server_name: 'tower',
   timezone: 'UTC',
+  server_timezone: 'America/New_York',
   retention_days: 30,
   keep_daily: 7,
   keep_weekly: 4,

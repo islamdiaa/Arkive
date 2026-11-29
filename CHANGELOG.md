@@ -16,6 +16,10 @@ When a version is tagged, its section here becomes the GitHub release notes
   `SQLite path ... not found on host` (#142). The share still has to be mapped into Arkive, as `/mnt/user/appdata`
   is by the Unraid template.
 - The `not found on host` warning names the host path Arkive looked for.
+- Settings → General shows the time zone the schedules run in, which is the container's (its `TZ` variable; Unraid
+  passes the server's). The page used to offer a list of 12 zones, and the choice was saved and never used, so a
+  zone that was not on the list, such as `America/Phoenix`, looked unsupported (#141). The settings API reports the
+  zone as `server_timezone`.
 
 ## [0.7.1] - 2026-11-27
 
