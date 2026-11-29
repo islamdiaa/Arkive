@@ -9,6 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-11-29
+
+Arkive 0.7.2 finds the SQLite databases of apps that are mapped by a pool path on an Unraid server whose pool is not called `cache`. Earlier releases did not list or back up those databases. Both fixes in this release came from reports by @gmichaelr.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.0 and 0.7.1.
+- If your apps are mapped by a pool path such as `/mnt/nvme/appdata/<app>`, the first backup after the upgrade lists and dumps their SQLite databases, so it may be much larger. Check the Databases page afterwards and exclude the ones you don't want.
+- The Timezone list under Settings → General is gone. Nothing changes for your schedules: they always ran in the container's time zone, and the page now shows which one that is.
+
 ### Fixed
 - SQLite databases are found when an app's folder is mapped by the path of a pool with a name other than `cache`,
   such as `/mnt/nvme/appdata/vaultwarden`. Arkive translated only `/mnt/cache/...` and `/mnt/diskN/...` to the user
@@ -20,6 +28,12 @@ When a version is tagged, its section here becomes the GitHub release notes
   passes the server's). The page used to offer a list of 12 zones, and the choice was saved and never used, so a
   zone that was not on the list, such as `America/Phoenix`, looked unsupported (#141). The settings API reports the
   zone as `server_timezone`.
+
+### Security
+- The image has Debian's libzstd 1.5.4+dfsg2-5+deb12u1, which fixes CVE-2026-124851: crafted compressed data could
+  make the decompressor return the contents of an internal buffer. Trivy reports it as HIGH on 0.7.1. Arkive does
+  not decompress outside data with that library (in the image it mainly serves curl, which only calls Arkive's own
+  health check), and the update clears the finding.
 
 ## [0.7.1] - 2026-11-27
 
@@ -252,7 +266,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/islamdiaa/Arkive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/islamdiaa/Arkive/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/islamdiaa/Arkive/compare/v0.5.0...v0.6.0

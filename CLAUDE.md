@@ -27,7 +27,7 @@ This repo is now the clean public repository:
 
 ## Current Repo State
 
-Branch: `main` (v0.7.1). The v0.3.0 hardening and v0.4.0 "knowing the backups
+Branch: `main` (v0.7.2). The v0.3.0 hardening and v0.4.0 "knowing the backups
 work" releases landed together in PR #52; sections 12 and 13 below describe
 them, section 17 describes v0.5.0 and what v0.6.0 added to it, and section 18
 describes v0.7.0. Use `git log` for the commit history and `CHANGELOG.md` for
@@ -783,7 +783,7 @@ If picking this repo up cold:
 
 ## Last Known Intent
 
-At the time this handoff was updated (v0.7.1):
+At the time this handoff was updated (v0.7.2):
 - v0.3.0/v0.4.0 were merged (PR #52) after two rounds of adversarial review;
   the invariants that came out of it are listed at the end of section 13
 - the long-running production install that motivated section 12 runs v0.4.0
@@ -817,6 +817,16 @@ At the time this handoff was updated (v0.7.1):
   is scanned like an app without a profile (Overseerr from linuxserver keeps
   its data in `/config`, the profile says `/app/config`). The image is rebuilt
   for Debian's libpam update
+- v0.7.2 fixed the first two bug reports from an outside user. Discovery
+  reads SQLite files through the user shares mapped into Arkive, so
+  `_rewrite_path` turns a bind-mount source on any pool
+  (`/mnt/<pool>/<share>/...`, not only `/mnt/cache`) into its `/mnt/user` path
+  when Arkive cannot see the path as it stands and the folder exists under the
+  user shares; `NOT_POOL_NAMES` lists what is not a pool. The "not found on
+  host" warning names the host path that was looked for. Settings → General
+  shows the container's time zone (`server_timezone` in `GET /api/settings`):
+  schedules run in it, and the stored `timezone` setting is read by nothing
+  and must not start to apply, because existing installs have it at `UTC`
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still
