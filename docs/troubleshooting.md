@@ -34,10 +34,13 @@ Database servers (PostgreSQL, MariaDB/MySQL, MongoDB, Redis) are recognised by t
 
 - Only running containers are scanned.
 - Only bind-mounted folders that belong to one app are scanned, such as `/mnt/user/appdata/sonarr`. A whole share (`/mnt/user/appdata`), a folder outside `/mnt/user` and a named Docker volume are not.
+- Arkive reads the files through the shares mapped into its own container. A folder mapped by a pool or disk path (`/mnt/cache/appdata/sonarr`, `/mnt/nvme/appdata/sonarr`, `/mnt/disk1/appdata/sonarr`) is read as `/mnt/user/appdata/sonarr`. If your apps keep their data in a share other than `appdata`, map that share into Arkive with the same host and container path, read-only.
 - The file name has to end in `.db`, `.sqlite` or `.sqlite3`, and the file has to be in the mapped folder or at most two folders below it.
 - Folders named `cache`, `tmp`, `backup`, `backups`, `dump`, `dumps`, `restore`, `restores` or `node_modules` are skipped, and so are media folders (`media`, `movies`, `tv`, `music`, `photos`, `audiobooks`, `downloads`, `transcode`).
 
 For an app with a profile in [`profiles/`](https://github.com/islamdiaa/Arkive/tree/main/profiles), Arkive takes the databases the profile names. It scans the mapped folders only when the profile names a SQLite file and none is at that path.
+
+When a profile's file is missing, the log has a line such as `Profile vaultwarden: SQLite path /data/db.sqlite3 not found on host (looked for /mnt/user/appdata/vaultwarden/db.sqlite3)`. The path in brackets is where Arkive looked. If the file is at that path on the server, the share is not mapped into Arkive's container.
 
 After you change a mapping, click **Re-scan** on the Databases page.
 

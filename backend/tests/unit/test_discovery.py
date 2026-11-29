@@ -378,6 +378,160 @@ class TestDiscovery:
         assert found == []
         assert "SQLite path /app/config/db/db.sqlite3 not found on host" in caplog.text
 
+    def test_rewrite_path_maps_a_named_pool_to_the_user_share(self, mock_config, tmp_path):
+        """A pool is not always called cache: /mnt/<pool>/<share>/... is /mnt/user/<share>/..."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "vaultwarden"
+        appdata.mkdir(parents=True)
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path("/mnt/arkive-test-pool/appdata/Docker/vaultwarden") == str(appdata)
+        # The two names that were always rewritten still are, visible or not.
+        assert engine._rewrite_path("/mnt/cache/appdata/app") == "/mnt/user/appdata/app"
+        assert engine._rewrite_path("/mnt/disk3/appdata/app") == "/mnt/user/appdata/app"
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "/mnt/arkive-test-pool/other-share/app",  # that share is not visible to Arkive
+            "/mnt/disks/appdata/app",  # Unassigned Devices, not a pool
+            "/mnt/remotes/appdata/app",
+            "/mnt/user0/appdata/app",
+            "/mnt/arkive-test-pool",  # a whole pool
+            "/srv/appdata/app",
+        ],
+    )
+    def test_rewrite_path_leaves_other_paths_alone(self, mock_config, tmp_path, source):
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user" / "appdata" / "app").mkdir(parents=True)
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path(source) == source
+
+    def test_rewrite_path_keeps_a_path_arkive_can_see(self, mock_config, tmp_path, monkeypatch):
+        """Outside Unraid, /mnt/data/app is just a folder; when it is mapped into Arkive it stays."""
+        import os
+
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user" / "app").mkdir(parents=True)
+        real_exists = os.path.exists
+        monkeypatch.setattr(os.path, "exists", lambda p: str(p) == "/mnt/data/app" or real_exists(p))
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path("/mnt/data/app") == "/mnt/data/app"
+
+    def test_profile_sqlite_on_a_named_pool_is_found(self, mock_config, tmp_path):
+        """Vaultwarden mapped by its pool path (/mnt/<pool>/appdata/...) is found through the user share."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "vaultwarden"
+        appdata.mkdir(parents=True)
+        _make_sqlite(appdata / "db.sqlite3")
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "vaultwarden",
+            ["vaultwarden/server:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/appdata/Docker/vaultwarden",
+                    "Destination": "/data",
+                    "RW": True,
+                }
+            ],
+        )
+        profile = {
+            "name": "vaultwarden",
+            "databases": [{"type": "sqlite", "path": "/data/db.sqlite3", "method": "host_sqlite3_backup"}],
+        }
+
+        found = engine._detect_from_profile(container, profile, engine._get_mounts(container), {}, [container])
+
+        assert [(db.db_type, db.db_name, db.host_path) for db in found] == [
+            ("sqlite", "db.sqlite3", str(appdata / "db.sqlite3"))
+        ]
+
+    def test_mount_scan_covers_a_named_pool(self, mock_config, tmp_path):
+        """An app without a profile, mapped by its pool path, is scanned through the user share."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "someapp"
+        appdata.mkdir(parents=True)
+        _make_sqlite(appdata / "app.db")
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "someapp",
+            ["example/someapp:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/appdata/Docker/someapp",
+                    "Destination": "/config",
+                    "RW": True,
+                }
+            ],
+        )
+
+        found = engine._detect_sqlite_from_mounts(container, engine._get_mounts(container))
+
+        assert [db.host_path for db in found] == [str(appdata / "app.db")]
+
+    def test_profile_sqlite_path_miss_names_the_host_path(self, mock_config, tmp_path, caplog):
+        """The warning says where Arkive looked, so a share it cannot see can be told from a missing file."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user").mkdir()
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "overseerr",
+            ["sctx/overseerr:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/docker-data/overseerr",
+                    "Destination": "/app/config",
+                    "RW": True,
+                }
+            ],
+        )
+
+        with caplog.at_level("INFO", logger="arkive.discovery"):
+            found = engine._detect_from_profile(
+                container, _OVERSEERR_PROFILE, engine._get_mounts(container), {}, [container]
+            )
+
+        assert found == []
+        assert (
+            "Profile overseerr: SQLite path /app/config/db/db.sqlite3 not found on host "
+            "(looked for /mnt/arkive-test-pool/docker-data/overseerr/db/db.sqlite3)"
+        ) in caplog.text
+
+        with caplog.at_level("INFO", logger="arkive.discovery"):
+            engine._detect_from_profile(container, _OVERSEERR_PROFILE, [], {}, [container])
+
+        assert "not found on host (no mapped folder of the container holds it)" in caplog.text
+
     @pytest.mark.asyncio
     async def test_scan_skips_current_arkive_container(self, mock_config, monkeypatch):
         """Arkive should not discover its own container and config volume."""
