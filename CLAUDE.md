@@ -826,7 +826,10 @@ At the time this handoff was updated (v0.7.2):
   host" warning names the host path that was looked for. Settings → General
   shows the container's time zone (`server_timezone` in `GET /api/settings`):
   schedules run in it, and the stored `timezone` setting is read by nothing
-  and must not start to apply, because existing installs have it at `UTC`
+  and must not start to apply, because existing installs have it at `UTC`. CI
+  passes the date to the image build as `APT_REFRESH`, so the layer that runs
+  `apt-get upgrade` is rebuilt daily and an image scan never judges packages
+  from an older cached layer
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still

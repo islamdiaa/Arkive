@@ -9,7 +9,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
-## [0.7.2] - 2026-11-29
+## [0.7.2] - 2026-11-30
 
 Arkive 0.7.2 finds the SQLite databases of apps that are mapped by a pool path on an Unraid server whose pool is not called `cache`. Earlier releases did not list or back up those databases. Both fixes in this release came from reports by @gmichaelr.
 
@@ -34,6 +34,9 @@ Upgrade by recreating the container with the same `/config` volume. There is no 
   make the decompressor return the contents of an internal buffer. Trivy reports it as HIGH on 0.7.1. Arkive does
   not decompress outside data with that library (in the image it mainly serves curl, which only calls Arkive's own
   health check), and the update clears the finding.
+- The image has Debian's zlib 1:1.2.13.dfsg-1+deb12u1, which fixes CVE-2026-85091, a heap overflow in zlib's
+  functions for writing gzip files (`gzwrite` and its relatives). Trivy reports it as HIGH on 0.7.1. Arkive does
+  not call those functions: Python's `gzip` and `zlib` modules use another part of the library.
 
 ## [0.7.1] - 2026-11-27
 
