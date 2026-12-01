@@ -2,7 +2,7 @@
 fastapi==0.165.0
 uvicorn[standard]==0.54.0
 python-multipart==0.0.34
-sse-starlette==3.7.0
+sse-starlette==3.7.1
 
 # Database
 aiosqlite==0.22.1
@@ -18,7 +18,7 @@ croniter==7.0.0
 apprise==2.3.0
 
 # HTTP client
-httpx==0.28.1
+httpx==0.29.0
 
 # Config
 pyyaml==6.0.4
