@@ -211,6 +211,30 @@ class TestResticExitCodes:
             await engine.forget({"type": "local", "config": {"path": "/data"}})
             assert "--prune" in run.await_args.args[0]
 
+    @pytest.mark.asyncio
+    async def test_forget_is_limited_to_this_servers_snapshots(self, engine):
+        """Without a host filter restic thins every host in the repository, other machines included."""
+        with patch(
+            "app.services.backup_engine.run_command", AsyncMock(return_value=CommandResult(0, "[]", "", 1, "restic"))
+        ) as run:
+            result = await engine.forget({"type": "local", "config": {"path": "/data"}}, prune=False)
+
+        assert result["status"] == "success"
+        cmd = run.await_args.args[0]
+        assert "--host=test-server" in cmd
+        assert cmd.index("--host=test-server") > cmd.index("forget")
+
+    @pytest.mark.asyncio
+    async def test_forget_refuses_to_run_without_a_host_name(self, engine):
+        """No host name means no filter; an unfiltered forget is the thing to avoid."""
+        engine.current_hostname = AsyncMock(return_value="  ")
+        with patch("app.services.backup_engine.run_command", AsyncMock()) as run:
+            result = await engine.forget({"type": "local", "config": {"path": "/data"}})
+
+        assert result["status"] == "failed"
+        assert "host name" in result["output"]
+        run.assert_not_awaited()
+
 
 # --- scheduler coordination ------------------------------------------------------------
 

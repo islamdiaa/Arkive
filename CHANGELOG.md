@@ -9,12 +9,13 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
-## [0.7.2] - 2026-11-30
+## [0.7.2] - 2026-12-02
 
-Arkive 0.7.2 finds the SQLite databases of apps that are mapped by a pool path on an Unraid server whose pool is not called `cache`. Earlier releases did not list or back up those databases. Both fixes in this release came from reports by @gmichaelr.
+Arkive 0.7.2 finds the SQLite databases of apps that are mapped by a pool path on an Unraid server whose pool is not called `cache`. Earlier releases did not list or back up those databases. It also stops retention from thinning the snapshots other machines keep in the same repository. The discovery and time zone fixes came from reports by @gmichaelr.
 
 Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.0 and 0.7.1.
 - If your apps are mapped by a pool path such as `/mnt/nvme/appdata/<app>`, the first backup after the upgrade lists and dumps their SQLite databases, so it may be much larger. Check the Databases page afterwards and exclude the ones you don't want.
+- If another machine, or restic used by hand, keeps snapshots in the same repository as Arkive: Arkive no longer thins them. Run that machine's own retention for them.
 - The Timezone list under Settings → General is gone. Nothing changes for your schedules: they always ran in the container's time zone, and the page now shows which one that is.
 
 ### Fixed
@@ -28,6 +29,10 @@ Upgrade by recreating the container with the same `/config` volume. There is no 
   passes the server's). The page used to offer a list of 12 zones, and the choice was saved and never used, so a
   zone that was not on the list, such as `America/Phoenix`, looked unsupported (#141). The settings API reports the
   zone as `server_timezone`.
+- Retention only thins this server's snapshots. Arkive ran `restic forget` without a host filter, so in a repository
+  that also holds snapshots of another machine, or of restic used by hand, those were cut down to Arkive's keep
+  settings as well, after every backup. Snapshots Arkive made under an earlier server name are now left alone too;
+  remove them with restic if you no longer want them.
 
 ### Security
 - The image has Debian's libzstd 1.5.4+dfsg2-5+deb12u1, which fixes CVE-2026-124851: crafted compressed data could

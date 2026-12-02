@@ -829,7 +829,9 @@ At the time this handoff was updated (v0.7.2):
   and must not start to apply, because existing installs have it at `UTC`. CI
   passes the date to the image build as `APT_REFRESH`, so the layer that runs
   `apt-get upgrade` is rebuilt daily and an image scan never judges packages
-  from an older cached layer
+  from an older cached layer. `BackupEngine.forget` passes `--host=<this
+  server's snapshot host name>`: without it restic applies the keep policy to
+  every host in the repository, and that thinned other machines' snapshots
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still
