@@ -831,7 +831,16 @@ At the time this handoff was updated (v0.7.2):
   `apt-get upgrade` is rebuilt daily and an image scan never judges packages
   from an older cached layer. `BackupEngine.forget` passes `--host=<this
   server's snapshot host name>`: without it restic applies the keep policy to
-  every host in the repository, and that thinned other machines' snapshots
+  every host in the repository, and that thinned other machines' snapshots.
+  `POSTGRES_PATTERNS` knows the official image by any registry path, tag or
+  digest, every image whose name ends in `postgres`, and the pgvector,
+  pgvecto-rs, PostGIS, ParadeDB and pgautoupgrade images; before, their
+  databases were never listed. A container that matches the `postgres`
+  profile is the server itself (`POSTGRES_SERVER_PROFILE`): it is not skipped
+  and it is not resolved to a companion. Add an image name only after
+  checking that `psql` and `pg_dump` work in it without a password, which is
+  how Arkive runs them: `bitnami/postgresql` is on the list and its dumps
+  fail (`fe_sendauth: no password supplied`)
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still
