@@ -30,7 +30,17 @@ Databases you excluded on the Databases page are recorded as `skipped` and don't
 
 ## A database is not listed
 
-Database servers (PostgreSQL, MariaDB/MySQL, MongoDB, Redis) are recognised by their image name. SQLite databases are files, and Arkive looks for them in the folders a container maps from the host:
+Database servers (PostgreSQL, MariaDB/MySQL, MongoDB, Redis) are recognised by their image name.
+
+A PostgreSQL server is recognised in these images, from any registry:
+
+- the official `postgres` image, and any other image whose name ends in `postgres`, such as `ghcr.io/immich-app/postgres` and `tensorchord/vchord-postgres`
+- `postgis/postgis`, `imresamu/postgis`, `pgvector/pgvector`, `ankane/pgvector`, `tensorchord/pgvecto-rs`, `paradedb/paradedb` and `pgautoupgrade/pgautoupgrade`
+- `timescale/timescaledb`
+
+Arkive runs `psql` and `pg_dump` inside the container as the user in its `POSTGRES_USER` variable, or as `postgres`, and gives no password. The official image accepts that, and so do the images built on it. `bitnami/postgresql` from Docker Hub is recognised too, but with a password set it asks for it on local connections as well, so its dumps fail with `fe_sendauth: no password supplied`. If your server runs in an image with another name, [open an issue](https://github.com/islamdiaa/Arkive/issues) and name the image.
+
+SQLite databases are files, and Arkive looks for them in the folders a container maps from the host:
 
 - Only running containers are scanned.
 - Only bind-mounted folders that belong to one app are scanned, such as `/mnt/user/appdata/sonarr`. A whole share (`/mnt/user/appdata`), a folder outside `/mnt/user` and a named Docker volume are not.

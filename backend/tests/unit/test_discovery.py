@@ -1,6 +1,7 @@
 """Tests for the discovery service — 10 test cases."""
 
 import sqlite3
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -592,3 +593,186 @@ class TestDiscovery:
         containers = await DiscoveryEngine(docker, mock_config).scan()
 
         assert [container.name for container in containers] == ["vaultwarden"]
+
+
+# Image names as people run them, and registry.example ones for the general
+# forms. The servers start PostgreSQL the way the official image does, so psql
+# and pg_dump work in them as they do in postgres.
+_PG_SERVER_IMAGES = [
+    "postgres:16",
+    "postgres",
+    "postgres@sha256:" + "0" * 64,
+    "docker.io/library/postgres:16",
+    "public.ecr.aws/docker/library/postgres:16",
+    "registry.example/team/postgres:16",
+    "registry.example:5000/team/app-postgres@sha256:" + "0" * 64,
+    "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+    "tensorchord/pgvecto-rs:pg14-v0.2.0",
+    "docker.io/tensorchord/pgvecto-rs:pg14-v0.2.0@sha256:" + "0" * 64,
+    "tensorchord/vchord-postgres:pg17-v0.4.3",
+    "pgvector/pgvector:pg16",
+    "pgvector/pgvector@sha256:" + "0" * 64,
+    "ankane/pgvector:latest",
+    "postgis/postgis:16-3.4",
+    "imresamu/postgis:16-3.4",
+    "paradedb/paradedb:latest",
+    "pgautoupgrade/pgautoupgrade:17-alpine",
+    "timescale/timescaledb:latest-pg16",
+    "bitnami/postgresql:16",
+]
+_NOT_PG_SERVER_IMAGES = [
+    "prometheuscommunity/postgres-exporter:v0.15.0",
+    "quay.io/prometheuscommunity/postgres-exporter:v0.15.0",
+    "dpage/pgadmin4:latest",
+    "postgrest/postgrest:v12.2.3",
+    "edoburu/pgbouncer:latest",
+    "prodrigestivill/postgres-backup-local:16",
+    "ghcr.io/umami-software/umami:postgresql-latest",
+    "registry.example/team/app:postgres",
+    "ghcr.io/immich-app/immich-server:release",
+    "ghcr.io/paperless-ngx/paperless-ngx:latest",
+    "nginx:latest",
+]
+
+
+def _make_pg_container(name, image, env=None, labels=None, databases=("app", "other")):
+    """A running container of ``image`` that answers psql like a PostgreSQL
+    server holding ``databases``."""
+    from app.services.discovery import PG_HAS_USER_TABLES_SQL, PG_LIST_DATABASES_SQL
+
+    # An image named by digest, or without a tag, has no tag of its own;
+    # discovery then reads the name the container was created with.
+    tagged = "@" not in image and ":" in image.rsplit("/", 1)[-1]
+    c = _make_container(
+        name, [image] if tagged else [], env=env or ["POSTGRES_USER=app", "POSTGRES_DB=app"], labels=labels
+    )
+    c.id = f"id-{name}"
+    c.attrs["Config"]["Image"] = image
+    c.attrs["NetworkSettings"] = {"Networks": {}, "Ports": {}}
+
+    def exec_run(cmd, **kwargs):
+        assert cmd[0] == "psql"
+        if cmd[-1] == PG_LIST_DATABASES_SQL:
+            return 0, ("".join(f"{name}\n" for name in (*databases, "postgres")).encode(), b"")
+        if cmd[-1] == PG_HAS_USER_TABLES_SQL:
+            return 0, (b"f\n", b"")
+        raise AssertionError(cmd)
+
+    c.exec_run.side_effect = exec_run
+    return c
+
+
+def _scan_with_shipped_profiles(mock_config, *containers):
+    from app.services.discovery import DiscoveryEngine
+
+    mock_config.profiles_dir = Path(__file__).resolve().parents[3] / "profiles"
+    assert (mock_config.profiles_dir / "postgres.yaml").is_file()
+    docker = MagicMock()
+    docker.containers.list.return_value = list(containers)
+    return {c.name: c for c in DiscoveryEngine(docker, mock_config)._scan_blocking()}
+
+
+class TestPostgresServerImages:
+    """A PostgreSQL server is found whatever its image is called."""
+
+    @pytest.mark.parametrize("image", _PG_SERVER_IMAGES)
+    def test_scan_finds_the_databases_of_a_postgres_server_image(self, mock_config, image):
+        server = _make_pg_container("db", image)
+
+        found = _scan_with_shipped_profiles(mock_config, server)
+
+        assert [(d.db_type, d.db_name, d.container_name) for d in found["db"].databases] == [
+            ("postgres", "app", "db"),
+            ("postgres", "other", "db"),
+        ]
+        assert found["db"].warnings == []
+
+    @pytest.mark.parametrize("image", _NOT_PG_SERVER_IMAGES)
+    def test_scan_runs_no_postgres_client_in_other_images(self, mock_config, image):
+        """An exporter, an admin tool or an app is not a server: nothing is
+        listed for it and psql is never started in it."""
+        other = _make_pg_container("tool", image)
+
+        found = _scan_with_shipped_profiles(mock_config, other)
+
+        assert [d for d in found["tool"].databases if d.db_type == "postgres"] == []
+        other.exec_run.assert_not_called()
+
+    @pytest.mark.parametrize("image", _PG_SERVER_IMAGES)
+    def test_detect_image_type_knows_postgres_server_images(self, image):
+        from app.services.discovery import DiscoveryEngine
+
+        assert DiscoveryEngine.__new__(DiscoveryEngine)._detect_image_type(image) == "postgres"
+
+    @pytest.mark.parametrize("image", _NOT_PG_SERVER_IMAGES)
+    def test_detect_image_type_leaves_other_images_alone(self, image):
+        from app.services.discovery import DiscoveryEngine
+
+        assert DiscoveryEngine.__new__(DiscoveryEngine)._detect_image_type(image) is None
+
+    def test_postgres_profile_container_is_the_server_itself(self, mock_config):
+        """The postgres profile matches any image whose name ends in "postgres".
+        A container it matches holds the databases; it must not be passed over
+        as an app whose database runs in another container."""
+        server = _make_pg_container("db", "registry.example/team/app-postgres:1.0")
+
+        found = _scan_with_shipped_profiles(mock_config, server)
+
+        assert found["db"].profile == "postgres"
+        assert [d.db_name for d in found["db"].databases] == ["app", "other"]
+
+    def test_postgres_server_that_depends_on_another_keeps_its_own_databases(self, mock_config):
+        """A second server in the same Compose project that waits for the first
+        (a replica, a reporting copy) is still a server: its own databases are
+        listed, not those of the server it depends on."""
+        first = _make_pg_container(
+            "stack-db-1",
+            "postgres:16",
+            labels={"com.docker.compose.project": "stack", "com.docker.compose.service": "db"},
+            databases=("app", "wiki"),
+        )
+        second = _make_pg_container(
+            "stack-reports-1",
+            "postgres:16",
+            env=["POSTGRES_USER=app", "POSTGRES_DB=reports", "DB_HOST=db"],
+            labels={
+                "com.docker.compose.project": "stack",
+                "com.docker.compose.service": "reports",
+                "com.docker.compose.depends_on": "db:service_healthy:false",
+            },
+            databases=("reports",),
+        )
+
+        found = _scan_with_shipped_profiles(mock_config, first, second)
+
+        assert [(d.db_name, d.container_name) for d in found["stack-db-1"].databases] == [
+            ("app", "stack-db-1"),
+            ("wiki", "stack-db-1"),
+        ]
+        assert [(d.db_name, d.container_name) for d in found["stack-reports-1"].databases] == [
+            ("reports", "stack-reports-1")
+        ]
+
+    @pytest.mark.parametrize("image", ["tensorchord/pgvecto-rs:pg14-v0.2.0", "pgvector/pgvector:pg16"])
+    def test_app_profile_finds_a_companion_with_an_extension_image(self, mock_config, image):
+        """Immich with its database in a pgvecto-rs container, as its Compose
+        file set it up for a long time."""
+        app = _make_container(
+            "immich_server",
+            ["ghcr.io/immich-app/immich-server:release"],
+            env=["DB_HOSTNAME=database", "DB_DATABASE_NAME=app", "DB_USERNAME=app"],
+            labels={"com.docker.compose.project": "immich", "com.docker.compose.service": "immich-server"},
+        )
+        app.id = "id-immich_server"
+        app.attrs["NetworkSettings"] = {"Networks": {}, "Ports": {}}
+        db = _make_pg_container(
+            "immich_postgres",
+            image,
+            labels={"com.docker.compose.project": "immich", "com.docker.compose.service": "database"},
+        )
+
+        found = _scan_with_shipped_profiles(mock_config, app, db)
+
+        assert [d.db_name for d in found["immich_postgres"].databases] == ["app", "other"]
+        assert {d.container_name for d in found["immich_server"].databases} == {"immich_postgres"}
+        app.exec_run.assert_not_called()
