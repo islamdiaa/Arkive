@@ -9,13 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
-## [0.7.2] - 2026-12-03
+## [0.7.2] - 2026-12-04
 
-Arkive 0.7.2 finds databases that earlier releases did not list or back up: the SQLite databases of apps mapped by a pool path on an Unraid server whose pool is not called `cache`, and PostgreSQL servers in images such as `pgvector/pgvector`, `tensorchord/pgvecto-rs` and `postgis/postgis`. It also stops retention from thinning the snapshots other machines keep in the same repository. The pool path and time zone fixes came from reports by @gmichaelr.
+Arkive 0.7.2 finds databases that earlier releases did not list or back up: the SQLite databases of apps mapped by a pool path on an Unraid server whose pool is not called `cache`, and PostgreSQL servers in images such as `pgvector/pgvector`, `tensorchord/pgvecto-rs` and `postgis/postgis`. It also stops retention from thinning the snapshots other machines keep in the same repository, and it can log in to a LinuxServer MariaDB whose root account has no password inside the container; the dumps or the restore drills of such a server failed with `Access denied`. The pool path and time zone fixes came from reports by @gmichaelr, the MariaDB fix from a report by @techanonymous.
 
 Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.0 and 0.7.1.
 - If your apps are mapped by a pool path such as `/mnt/nvme/appdata/<app>`, the first backup after the upgrade lists and dumps their SQLite databases, so it may be much larger. Check the Databases page afterwards and exclude the ones you don't want.
 - If a PostgreSQL server runs in one of the images named under Fixed, the first backup after the upgrade lists and dumps its databases too. That run takes longer, and the dump folder grows by their size.
+- If you run a LinuxServer MariaDB container, restore drills of its dumps no longer fail with `Access denied for user 'root'@'localhost'`. If its dumps failed with that error too, the first backup after the upgrade dumps its databases.
 - If another machine, or restic used by hand, keeps snapshots in the same repository as Arkive: Arkive no longer thins them. Run that machine's own retention for them.
 - The Timezone list under Settings → General is gone. Nothing changes for your schedules: they always ran in the container's time zone, and the page now shows which one that is.
 
@@ -43,6 +44,17 @@ Upgrade by recreating the container with the same `/config` volume. There is no 
   in `postgres`. [A database is not listed](docs/troubleshooting.md#a-database-is-not-listed) has the list.
 - A PostgreSQL container that depends on another PostgreSQL container in the same Compose project lists its own
   databases. Arkive listed the other server's databases for it and never dumped its own.
+- Databases in a LinuxServer MariaDB container are backed up, and their restore drills pass (#151). That image
+  gives `MYSQL_ROOT_PASSWORD` to `root@'%'`, and in a data folder it has set up since January 2025 it leaves
+  `root@localhost` without a password. Arkive runs its clients inside the container, where the server takes root
+  for `root@localhost` and refused the password: `Access denied for user 'root'@'localhost' (using password: YES)`.
+  For such a container with a root password in its environment, Arkive listed only the database named there,
+  every dump and the users-and-grants dump failed, and a guided restore stopped at its first check. A restore
+  drill of a LinuxServer MariaDB dump failed the same way even when the real server still took the password,
+  because a drill starts a new server from the image. When the password is refused, Arkive now tries root without
+  one and then the application user. The restore plan's command does the same.
+- A restore drill that cannot log in to its throwaway MariaDB or MySQL server is recorded as skipped, with the
+  reason. It was reported as a failed restore although the dump had not been tested.
 
 ### Security
 - The image has Debian's libzstd 1.5.4+dfsg2-5+deb12u1, which fixes CVE-2026-124851: crafted compressed data could

@@ -840,7 +840,18 @@ At the time this handoff was updated (v0.7.2):
   and it is not resolved to a companion. Add an image name only after
   checking that `psql` and `pg_dump` work in it without a password, which is
   how Arkive runs them: `bitnami/postgresql` is on the list and its dumps
-  fail (`fe_sendauth: no password supplied`)
+  fail (`fe_sendauth: no password supplied`). MariaDB/MySQL logins come from
+  `mysql_login_candidates` (`db_dumper.py`): the login used before, then
+  root without a password, then the app user, and the next one only when
+  the server refuses a login (`mysql_login_refused`: error 1045 or 1698).
+  The linuxserver image gives `MYSQL_ROOT_PASSWORD` to `root@'%'` and, in
+  data folders set up since January 2025, leaves `root@localhost` without a
+  password; a client inside the container is `root@localhost`, so the
+  password is refused there. Discovery, the dumps, the accounts dump (root
+  only), the guided restore and the restore plan's command all follow that
+  order. The drill logs in with `SELECT 1` before it calls its MariaDB or
+  MySQL server ready (`mariadb-admin ping` exits 0 for a refused login); a
+  server it cannot log in to is `skipped`, never a failed restore (#151)
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still
