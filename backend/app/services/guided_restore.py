@@ -81,6 +81,8 @@ from app.services.db_dumper import (
     DBDumper,
     dump_prefix,
     legacy_dump_prefix,
+    mysql_login_candidates,
+    mysql_login_refused,
     postgres_user_from_env,
     redis_auth_env,
 )
@@ -557,18 +559,6 @@ def mysql_dump_databases(path: Path) -> set[str]:
     return found
 
 
-def mysql_credentials(env: dict[str, str]) -> tuple[str, str]:
-    """User/password the way DBDumper picks them for mysqldump."""
-    root_password = env.get("MYSQL_ROOT_PASSWORD") or env.get("MARIADB_ROOT_PASSWORD")
-    app_user = env.get("MYSQL_USER") or env.get("MARIADB_USER")
-    app_password = env.get("MYSQL_PASSWORD") or env.get("MARIADB_PASSWORD")
-    if root_password:
-        return "root", root_password
-    if app_user and app_password:
-        return app_user, app_password
-    return "root", ""
-
-
 def sqlite_instructions(
     ref: DatabaseRef, restored_path: str, safety_path: str | None, stamp: str
 ) -> list[dict[str, str | None]]:
@@ -940,11 +930,12 @@ class _MySQLDriver:
         return _exec(container, [self.client, "-u", self.user, "-N", "-B", "-e", sql], self.env)
 
     def preflight(self, container) -> str:
-        user, password = mysql_credentials(_container_env(container))
-        if not _ROLE_RE.match(user):
-            raise _StepFailed(f"the MySQL user {user!r} from the container environment is not supported")
-        self.user = user
-        self.env = {"MYSQL_PWD": password} if password else {}
+        # The login the dumper would use, then the others for a server that
+        # refuses it (mysql_login_candidates). The one that works is kept for
+        # every later step; when none does, the first refusal is reported.
+        logins = mysql_login_candidates(_container_env(container))
+        if not _ROLE_RE.match(logins[0][0]):
+            raise _StepFailed(f"the MySQL user {logins[0][0]!r} from the container environment is not supported")
         for client in ("mariadb", "mysql"):
             code, _out, _err = _exec(container, [client, "--version"])
             if code == 0:
@@ -952,15 +943,30 @@ class _MySQLDriver:
                 break
         else:
             raise _StepFailed(f"no mariadb or mysql client found in {self.ref.container_name}")
-        code, out, err = self._query(
-            container,
-            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = " + mysql_literal(self.ref.db_name),  # nosec B608 - name validated and quoted by mysql_literal
-        )
-        numbers = re.findall(r"^\s*(\d+)\s*$", out, re.MULTILINE)
-        if code != 0 or not numbers:
-            raise _StepFailed(
+        failure = ""
+        numbers: list[str] = []
+        for user, password in logins:
+            if not _ROLE_RE.match(user):
+                continue
+            self.user = user
+            self.env = {"MYSQL_PWD": password} if password else {}
+            code, out, err = self._query(
+                container,
+                "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = "  # nosec B608 - name validated and quoted by mysql_literal
+                + mysql_literal(self.ref.db_name),
+            )
+            numbers = re.findall(r"^\s*(\d+)\s*$", out, re.MULTILINE)
+            if code == 0 and numbers:
+                break
+            numbers = []
+            failure = failure or (
                 f"cannot query {self.ref.container_name} as {user}: {_clip(err or out) or f'exit {code}'}"
             )
+            if not mysql_login_refused(err or out):
+                break
+        if not numbers:
+            raise _StepFailed(failure)
+        user = self.user
         self.exists = int(numbers[-1]) > 0
         detail = f"{self.client} connects as {user}"
         if not self.exists:

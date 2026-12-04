@@ -11,7 +11,7 @@ import yaml
 
 from app.core.config import ArkiveConfig
 from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
-from app.services.db_dumper import mysql_credentials_from_env, postgres_user_from_env
+from app.services.db_dumper import mysql_login_candidates, mysql_login_refused, postgres_user_from_env
 from app.utils.redact import redact_credentials
 
 logger = logging.getLogger("arkive.discovery")
@@ -470,11 +470,26 @@ class DiscoveryEngine:
     def _mysql_query(self, container, env: dict, sql: str) -> tuple[list[str] | None, str]:
         """Run a read-only query with the container's mariadb/mysql client.
 
-        Returns ``(rows, "")`` on success, ``(None, error)`` on failure.
+        Returns ``(rows, "")`` on success, ``(None, error)`` on failure. When
+        the server refuses a login the next one is tried
+        (``mysql_login_candidates``); the error is the first login's.
         """
-        user, password = mysql_credentials_from_env(env)
+        first_error = ""
+        for user, password in mysql_login_candidates(env):
+            rows, error, refused = self._mysql_query_as(container, user, password, sql)
+            if rows is not None:
+                return rows, ""
+            first_error = first_error or error
+            if not refused:
+                break
+        return None, first_error
+
+    @staticmethod
+    def _mysql_query_as(container, user: str, password: str, sql: str) -> tuple[list[str] | None, str, bool]:
+        """``_mysql_query`` with one login: ``(rows, error, login refused)``."""
         exec_env = {"MYSQL_PWD": password} if password else {}
         error = ""
+        refused = False
         for client in _MYSQL_CLIENTS:
             try:
                 exit_code, output = container.exec_run(
@@ -483,12 +498,12 @@ class DiscoveryEngine:
                     demux=True,
                 )
             except Exception as e:
-                return None, redact_credentials(str(e))[:200] or type(e).__name__
+                return None, redact_credentials(str(e))[:200] or type(e).__name__, False
             stdout, stderr = output if isinstance(output, tuple) else (output, b"")
             if exit_code == 0:
                 # No rows (a server without application databases) is no output at all.
                 text = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else ""
-                return [line for line in text.splitlines() if line.strip()], ""
+                return [line for line in text.splitlines() if line.strip()], "", False
             message = ""
             for stream in (stderr, stdout):
                 if isinstance(stream, (bytes, bytearray)) and stream.strip():
@@ -497,8 +512,9 @@ class DiscoveryEngine:
             error = redact_credentials(message)[:200] or f"{client} exited with code {exit_code}"
             if exit_code in (126, 127) or "executable file not found" in message:
                 continue  # this image ships the other client
+            refused = mysql_login_refused(message)
             break
-        return None, error
+        return None, error, refused
 
     def _mysql_databases(self, container, env: dict, configured_db: str) -> list[DiscoveredDatabase]:
         """All databases to dump for a MariaDB/MySQL container.

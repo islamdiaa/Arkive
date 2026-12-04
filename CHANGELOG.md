@@ -33,6 +33,17 @@ When a version is tagged, its section here becomes the GitHub release notes
   in `postgres`. [A database is not listed](docs/troubleshooting.md#a-database-is-not-listed) has the list.
 - A PostgreSQL container that depends on another PostgreSQL container in the same Compose project lists its own
   databases. Arkive listed the other server's databases for it and never dumped its own.
+- Databases in a LinuxServer MariaDB container are backed up, and their restore drills pass (#151). That image
+  gives `MYSQL_ROOT_PASSWORD` to `root@'%'`, and in a data folder it has set up since January 2025 it leaves
+  `root@localhost` without a password. Arkive runs its clients inside the container, where the server takes root
+  for `root@localhost` and refused the password: `Access denied for user 'root'@'localhost' (using password: YES)`.
+  For such a container with a root password in its environment, Arkive listed only the database named there,
+  every dump and the users-and-grants dump failed, and a guided restore stopped at its first check. A restore
+  drill of a LinuxServer MariaDB dump failed the same way even when the real server still took the password,
+  because a drill starts a new server from the image. When the password is refused, Arkive now tries root without
+  one and then the application user. The restore plan's command does the same.
+- A restore drill that cannot log in to its throwaway MariaDB or MySQL server is recorded as skipped, with the
+  reason. It was reported as a failed restore although the dump had not been tested.
 
 ## [0.7.1] - 2026-11-27
 

@@ -883,6 +883,90 @@ async def test_mariadb_drill(tmp_path):
     assert members["arkive-drill/dump.sql"] == MYSQL_DUMP  # gunzipped before the copy
 
 
+LINUXSERVER_MARIADB = "lscr.io/linuxserver/mariadb:latest"
+
+
+class LinuxserverMariaDB(FakeDocker):
+    """The linuxserver image gives the root password to root@'%' and leaves
+    root@localhost without one, so inside the container a login with the
+    drill's password is refused and one without is accepted. mariadb-admin
+    ping answers 0 either way."""
+
+    accepts_no_password = True
+
+    def __init__(self):
+        super().__init__()
+        self.image_configs[LINUXSERVER_MARIADB] = {
+            "Env": [],
+            "Cmd": None,
+            "Entrypoint": ["/init"],
+            "Volumes": {"/config": {}},
+        }
+        self.load_error = b"ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)\n"
+
+    def behavior(self, container, cmd, env):
+        if cmd[0] == "mariadb-admin" and "ping" in cmd:
+            return 0, b"error: 'Access denied for user 'root'@'localhost' (using password: YES)'\n"
+        logs_in = (cmd[0] == "mariadb" and cmd[1:] != ["--version"]) or cmd[:2] == ["sh", "-c"]
+        if logs_in and (env.get("MYSQL_PWD") or not self.accepts_no_password):
+            used = "YES" if env.get("MYSQL_PWD") else "NO"
+            return (
+                1,
+                f"ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: {used})\n".encode(),
+            )
+        return super().behavior(container, cmd, env)
+
+
+async def _linuxserver_drill(tmp_path, docker):
+    cfg = await _make_cfg(tmp_path)
+    name = "mariadb-filerun_filerun_20261022_030000.sql"
+    files = {
+        name: MYSQL_DUMP,
+        DUMP_MANIFEST_NAME: _manifest(
+            [_entry(name, "mariadb-filerun", "mariadb", "filerun", image=LINUXSERVER_MARIADB)]
+        ),
+    }
+    docker.table_count = 1
+    engine = _engine(cfg, FakeBackupEngine(cfg.dump_dir, files), docker)
+    engine.ready_timeout_seconds = 0
+    summary = await engine.run_drill()
+    result = (await _rows(cfg, "SELECT * FROM restore_drill_results WHERE dump_file = ?", (name,)))[0]
+    return summary, result
+
+
+@pytest.mark.asyncio
+async def test_mariadb_drill_when_local_root_has_no_password(tmp_path):
+    """The drill used to load the dump with the password it had given the
+    image, was refused, and reported a good dump as a failed restore."""
+    docker = LinuxserverMariaDB()
+    summary, result = await _linuxserver_drill(tmp_path, docker)
+
+    assert result["status"] == "passed", result["detail"]
+    assert summary["status"] == "passed"
+    execs = docker.created[0].execs
+    logins = [env.get("MYSQL_PWD") for cmd, env in execs if cmd[0] == "mariadb" and cmd[-1] == "SELECT 1"]
+    assert len(logins) == 2 and logins[0] and logins[1] is None  # with the password, then without
+    load = [env for cmd, env in execs if cmd[:2] == ["sh", "-c"]][0]
+    assert "MYSQL_PWD" not in load and load["ARKIVE_DRILL_CLIENT"] == "mariadb"
+    count = [env for cmd, env in execs if cmd[0] == "mariadb" and "information_schema" in cmd[-1]][0]
+    assert count == {}
+
+
+@pytest.mark.asyncio
+async def test_mariadb_drill_is_skipped_when_root_cannot_log_in(tmp_path):
+    """A server the drill cannot log in to has not tested the dump: that is
+    "skipped" with the reason, never a failed restore."""
+    docker = LinuxserverMariaDB()
+    docker.accepts_no_password = False
+    summary, result = await _linuxserver_drill(tmp_path, docker)
+
+    assert result["status"] == "skipped", result["detail"]
+    assert "root could not log in" in result["detail"]
+    assert "the dump was not tested" in result["detail"]
+    assert not [cmd for cmd, _env in docker.created[0].execs if cmd[:2] == ["sh", "-c"]]  # nothing was loaded
+    assert summary["status"] != "failed"
+
+
 @pytest.mark.asyncio
 async def test_manifestless_snapshot_uses_history(tmp_path):
     cfg = await _make_cfg(tmp_path)
@@ -1740,5 +1824,6 @@ async def test_mysql_system_schema_dump_is_counted_in_its_own_schema(tmp_path):
     engine = _engine(cfg, backup, docker)
     summary = await engine.run_drill()
     assert summary["status"] == "passed"
-    count = [c for c in docker.created[0].execs if c[0][0] == "mariadb" and "-e" in c[0]][0][0]
+    # The query that counts tables (the drill's login check also uses -e).
+    count = [c for c in docker.created[0].execs if c[0][0] == "mariadb" and "information_schema" in c[0][-1]][0][0]
     assert count[-1].endswith("AND table_schema = 'mysql'")

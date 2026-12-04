@@ -174,6 +174,39 @@ def mysql_credentials_from_env(env: dict[str, str]) -> tuple[str, str]:
     return "root", ""
 
 
+def mysql_login_candidates(env: dict[str, str]) -> list[tuple[str, str]]:
+    """Logins to try, in order, for a client that runs inside a MariaDB/MySQL
+    container. The first is ``mysql_credentials_from_env``; the others are for
+    a server that refuses it (``mysql_login_refused``).
+
+    The linuxserver image gives MYSQL_ROOT_PASSWORD to root@'%' and leaves
+    root@localhost without a password (data folders it has set up since
+    January 2025). A client inside the container is root@localhost to the
+    server, which then refuses the password and accepts none. So root without
+    a password comes second, and the app user with its password last.
+    """
+    candidates = [mysql_credentials_from_env(env)]
+    app_user = env.get("MYSQL_USER") or env.get("MARIADB_USER")
+    app_password = env.get("MYSQL_PASSWORD") or env.get("MARIADB_PASSWORD")
+    for login in (("root", ""), (app_user, app_password)):
+        if login[0] and (login[1] or login[0] == "root") and login not in candidates:
+            candidates.append(login)
+    return candidates
+
+
+# ER_ACCESS_DENIED_ERROR and ER_ACCESS_DENIED_NO_PASSWORD_ERROR. The number is
+# there whatever language the server writes its messages in; mariadb-admin
+# prints the text without it. Error 1044 ("Access denied for user ... to
+# database ...") is a login that worked and is not matched.
+_MYSQL_LOGIN_REFUSED_RE = re.compile(r"\b(?:1045|1698)\b|Access denied for user '[^']*'@'[^']*' \(using password")
+
+
+def mysql_login_refused(message: str | None) -> bool:
+    """Whether a failed client's output says the server refused the login
+    itself, so that another login may still work."""
+    return bool(message and _MYSQL_LOGIN_REFUSED_RE.search(message))
+
+
 def dump_prefix(
     container_name: str, db_type: str, db_name: str, host_path: str | None = None, kind: str = "database"
 ) -> str:
@@ -1586,6 +1619,43 @@ class DBDumper:
                 return binary
         return "mysqldump"
 
+    def _mysql_logins(self, container_name: str, env: dict[str, str]) -> list[tuple[str, str]]:
+        """``mysql_login_candidates`` with the login that last worked for this
+        container first, so a server that refuses the root password is asked
+        with it once, not before every dump."""
+        candidates = mysql_login_candidates(env)
+        known = self.__dict__.setdefault("_mysql_login_memo", {}).get(container_name)
+        if known in candidates:
+            candidates.remove(known)
+            candidates.insert(0, known)
+        return candidates
+
+    def _remember_mysql_login(self, container_name: str, login: tuple[str, str]) -> None:
+        self.__dict__.setdefault("_mysql_login_memo", {})[container_name] = login
+
+    @staticmethod
+    def _mysql_stream_refused(stream: StreamResult) -> bool:
+        """The dump tool could not log in and wrote nothing."""
+        return stream.exit_code != 0 and stream.bytes_written == 0 and mysql_login_refused(stream.stderr)
+
+    @staticmethod
+    def _run_accounts_sql(container, client: str, password: str, sql: str) -> str:
+        """One statement as root for the accounts dump; raises AccountsDumpError."""
+        # --execute=... keeps the statement one argv element that can never be
+        # read as an option; -r: account names unescaped.
+        exit_code, output = container.exec_run(
+            [client, "-u", "root", "--connect-timeout=10", "-N", "-B", "-r", f"--execute={sql}"],
+            environment={"MYSQL_PWD": password} if password else None,
+            demux=True,
+        )
+        stdout, stderr = output if isinstance(output, tuple) else (output, b"")
+        if exit_code != 0:
+            message = (stderr or stdout or b"").decode(errors="replace").strip()
+            raise AccountsDumpError(
+                f"{client} exited with code {exit_code}: {message.splitlines()[-1] if message else 'no output'}"
+            )
+        return (stdout or b"").decode("utf-8", errors="strict")
+
     def _dump_mariadb_blocking(self, db: DiscoveredDatabase) -> DumpResult:
         """Dump MariaDB/MySQL via docker exec with streaming."""
         dump_path = self._dump_path(db, self._timestamp(), self._sql_ext())
@@ -1595,20 +1665,30 @@ class DBDumper:
             container = self.docker.containers.get(db.container_name)
             env = self._get_container_env(container)
             dump_binary = self._mysql_dump_binary(container)
-            mysql_user, mysql_password = mysql_credentials_from_env(env)
-            # Sanitize identifiers to prevent command injection
-            mysql_user = self._sanitize_identifier(mysql_user)
             db_name = self._sanitize_mysql_dbname(db.db_name)
-            # Use list form to avoid shell interpretation;
-            # pass password via environment variable to avoid it appearing in process list
-            exec_env = {}
-            # --single-transaction gives a consistent InnoDB snapshot without
-            # locking tables for the whole dump (see MYSQL_DUMP_OPTIONS).
-            exec_cmd = [dump_binary, "-u", mysql_user, *MYSQL_DUMP_OPTIONS]
-            if mysql_password:
-                exec_env["MYSQL_PWD"] = mysql_password
-            exec_cmd.extend(["--databases", db_name])
-            stream = self._exec_stream_to_file(container, exec_cmd, partial, environment=exec_env)
+            refused: StreamResult | None = None
+            for login in self._mysql_logins(db.container_name, env):
+                # Sanitize identifiers to prevent command injection
+                mysql_user = self._sanitize_identifier(login[0])
+                # Use list form to avoid shell interpretation;
+                # pass password via environment variable to avoid it appearing in process list
+                exec_env = {}
+                # --single-transaction gives a consistent InnoDB snapshot without
+                # locking tables for the whole dump (see MYSQL_DUMP_OPTIONS).
+                exec_cmd = [dump_binary, "-u", mysql_user, *MYSQL_DUMP_OPTIONS]
+                if login[1]:
+                    exec_env["MYSQL_PWD"] = login[1]
+                exec_cmd.extend(["--databases", db_name])
+                stream = self._exec_stream_to_file(container, exec_cmd, partial, environment=exec_env)
+                if not self._mysql_stream_refused(stream):
+                    if stream.exit_code == 0:
+                        self._remember_mysql_login(db.container_name, login)
+                    break
+                # Nothing was written: the server turned the login down. Try
+                # the next one, and report the first refusal if none works.
+                refused = refused or stream
+            else:
+                stream = refused
             return self._streamed_dump_result(
                 db, "mariadb", dump_binary, dump_path, stream, MYSQL_DUMP_TRAILER, partial
             )
@@ -1658,7 +1738,7 @@ class DBDumper:
         try:
             container = self.docker.containers.get(container_name)
             env = self._get_container_env(container)
-            mysql_user, mysql_password = mysql_credentials_from_env(env)
+            mysql_user, _password = mysql_credentials_from_env(env)
             if mysql_user != "root":
                 return outcome(
                     "skipped",
@@ -1666,25 +1746,24 @@ class DBDumper:
                     f"environment, and the application user ({mysql_user}) cannot read other accounts' passwords",
                 )
             client = "mariadb" if self._mysql_dump_binary(container) == "mariadb-dump" else "mysql"
-            exec_env = {"MYSQL_PWD": mysql_password} if mysql_password else None
-
-            def run_sql(sql: str) -> str:
-                # --execute=... keeps the statement one argv element that can
-                # never be read as an option; -r: account names unescaped.
-                exit_code, output = container.exec_run(
-                    [client, "-u", mysql_user, "--connect-timeout=10", "-N", "-B", "-r", f"--execute={sql}"],
-                    environment=exec_env,
-                    demux=True,
-                )
-                stdout, stderr = output if isinstance(output, tuple) else (output, b"")
-                if exit_code != 0:
-                    message = (stderr or stdout or b"").decode(errors="replace").strip()
-                    raise AccountsDumpError(
-                        f"{client} exited with code {exit_code}: {message.splitlines()[-1] if message else 'no output'}"
-                    )
-                return (stdout or b"").decode("utf-8", errors="strict")
-
-            accounts = dump_accounts(run_sql)
+            # Root only: with its password, and without one for a server that
+            # keeps root@localhost passwordless (mysql_login_candidates).
+            accounts = None
+            refused: AccountsDumpError | None = None
+            for login in self._mysql_logins(container_name, env):
+                if login[0] != "root":
+                    continue
+                try:
+                    accounts = dump_accounts(functools.partial(self._run_accounts_sql, container, client, login[1]))
+                except AccountsDumpError as exc:
+                    if not mysql_login_refused(str(exc)):
+                        raise
+                    refused = refused or exc
+                    continue
+                self._remember_mysql_login(container_name, login)
+                break
+            if accounts is None:
+                raise refused or AccountsDumpError("no root login to try")
             data = accounts.sql.encode()
             writer = _open_dump_writer(partial, self.compression)
             try:

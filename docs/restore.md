@@ -150,6 +150,8 @@ gunzip -c <dump>.sql.gz | docker exec -i <mariadb-container> mysql -u root -p'<r
 
 On images without a `mysql` command, use `mariadb`.
 
+The linuxserver image gives the root password to `root@'%'` only. In a container whose data folder it has set up since January 2025, root logs in from inside the container without a password, and with one the server answers `Access denied for user 'root'@'localhost' (using password: YES)`. Leave `-p'<root-password>'` out for such a container.
+
 The database dumps do not contain user accounts: those live in the server's `mysql` system schema. Arkive dumps them separately, once per MariaDB/MySQL container, into `<container>_accounts-<hash>_<timestamp>.sql` (`accounts` as the database name and kind in the manifest). The file recreates every application user and role with its password hash, authentication plugin, lock state and resource limits, then gives back its grants and default roles. On a new server, load it **after all of that server's databases**: grants on single tables or columns need those tables to exist.
 
 ```bash
