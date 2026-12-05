@@ -416,6 +416,14 @@ class BackupEngine:
             )
             return {"status": "failed", "output": "Retention values must be >= 1 to prevent data loss"}
 
+        # Only this server's snapshots. A repository can also hold snapshots of
+        # another machine or of restic run by hand, and without a host filter
+        # restic applies the policy to every host in it.
+        host = (await self.current_hostname()).strip()
+        if not host:
+            logger.error("Cannot tell which snapshots belong to this server (no host name); retention skipped")
+            return {"status": "failed", "output": "Could not determine the host name of this server's snapshots"}
+
         repo = self._repo_path(target)
         env = self._get_restic_env(password)
 
@@ -429,6 +437,7 @@ class BackupEngine:
             repo,
             "--retry-lock",
             RETRY_LOCK,
+            f"--host={host}",
             "--keep-daily",
             str(keep_daily),
             "--keep-weekly",

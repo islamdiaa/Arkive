@@ -30,14 +30,27 @@ Databases you excluded on the Databases page are recorded as `skipped` and don't
 
 ## A database is not listed
 
-Database servers (PostgreSQL, MariaDB/MySQL, MongoDB, Redis) are recognised by their image name. SQLite databases are files, and Arkive looks for them in the folders a container maps from the host:
+Database servers (PostgreSQL, MariaDB/MySQL, MongoDB, Redis) are recognised by their image name.
+
+A PostgreSQL server is recognised in these images, from any registry:
+
+- the official `postgres` image, and any other image whose name ends in `postgres`, such as `ghcr.io/immich-app/postgres` and `tensorchord/vchord-postgres`
+- `postgis/postgis`, `imresamu/postgis`, `pgvector/pgvector`, `ankane/pgvector`, `tensorchord/pgvecto-rs`, `paradedb/paradedb` and `pgautoupgrade/pgautoupgrade`
+- `timescale/timescaledb`
+
+Arkive runs `psql` and `pg_dump` inside the container as the user in its `POSTGRES_USER` variable, or as `postgres`, and gives no password. The official image accepts that, and so do the images built on it. `bitnami/postgresql` from Docker Hub is recognised too, but with a password set it asks for it on local connections as well, so its dumps fail with `fe_sendauth: no password supplied`. If your server runs in an image with another name, [open an issue](https://github.com/islamdiaa/Arkive/issues) and name the image.
+
+SQLite databases are files, and Arkive looks for them in the folders a container maps from the host:
 
 - Only running containers are scanned.
 - Only bind-mounted folders that belong to one app are scanned, such as `/mnt/user/appdata/sonarr`. A whole share (`/mnt/user/appdata`), a folder outside `/mnt/user` and a named Docker volume are not.
+- Arkive reads the files through the shares mapped into its own container. A folder mapped by a pool or disk path (`/mnt/cache/appdata/sonarr`, `/mnt/nvme/appdata/sonarr`, `/mnt/disk1/appdata/sonarr`) is read as `/mnt/user/appdata/sonarr`. If your apps keep their data in a share other than `appdata`, map that share into Arkive with the same host and container path, read-only.
 - The file name has to end in `.db`, `.sqlite` or `.sqlite3`, and the file has to be in the mapped folder or at most two folders below it.
 - Folders named `cache`, `tmp`, `backup`, `backups`, `dump`, `dumps`, `restore`, `restores` or `node_modules` are skipped, and so are media folders (`media`, `movies`, `tv`, `music`, `photos`, `audiobooks`, `downloads`, `transcode`).
 
 For an app with a profile in [`profiles/`](https://github.com/islamdiaa/Arkive/tree/main/profiles), Arkive takes the databases the profile names. It scans the mapped folders only when the profile names a SQLite file and none is at that path.
+
+When a profile's file is missing, the log has a line such as `Profile vaultwarden: SQLite path /data/db.sqlite3 not found on host (looked for /mnt/user/appdata/vaultwarden/db.sqlite3)`. The path in brackets is where Arkive looked. If the file is at that path on the server, the share is not mapped into Arkive's container.
 
 After you change a mapping, click **Re-scan** on the Databases page.
 
@@ -71,7 +84,7 @@ The dashboard shows "A backup job is overdue" and you get a **Backups overdue** 
 1. **Is the job running at all?** Look for recent runs on the Backups page. If there are none, check that the job is enabled and its schedule is right (Settings → Schedule shows the next run), and that `checks.scheduler` in `GET /api/status` is ok.
 2. **Are the runs good?** Runs that `failed`, or `partial` runs that didn't write a snapshot or (for database jobs) dumped no database, don't count. Fix the reason shown on the run.
 3. **Is the window too short?** If a job legitimately runs less often than its schedule suggests, set **Overdue after (hours)** under Settings → Monitoring.
-4. **Is the time zone right?** Schedules follow the container's `TZ` variable.
+4. **Is the time zone right?** Schedules follow the container's `TZ` variable. Settings → General shows the zone in use.
 
 The dashboard alert clears as soon as the job has a good run again, and the heartbeat resumes at the next 15-minute check. See [Overdue backups and heartbeat](monitoring.md) for the exact rules.
 

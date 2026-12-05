@@ -43,7 +43,7 @@ from app.core.activity import log_activity
 from app.core.config import ArkiveConfig
 from app.core.security import decrypt_config
 from app.services.backup_engine import ResticError
-from app.services.db_dumper import dump_prefix
+from app.services.db_dumper import dump_prefix, mysql_login_refused
 from app.services.lock_manager import BackupLockManager
 from app.services.mysql_accounts import ACCOUNTS_DB_NAME, ACCOUNTS_KIND
 from app.services.settings_store import get_int_setting
@@ -889,6 +889,11 @@ class _ServerSpec:
     def is_postgres(self) -> bool:
         return self.db_type == "postgres"
 
+    def mysql_env(self) -> dict[str, str]:
+        """The client's environment for root: its password, when it has one
+        in this server (see RestoreDrillEngine._mysql_login)."""
+        return {"MYSQL_PWD": self.password} if self.password else {}
+
 
 class RestoreDrillEngine:
     """Runs restore drills and records them in restore_drills / restore_drill_results."""
@@ -1511,8 +1516,34 @@ class RestoreDrillEngine:
                     break
         return bool(spec.client and spec.admin)
 
+    def _mysql_login(self, container, spec: _ServerSpec) -> tuple[bool, str]:
+        """Log in to the drill server as root over TCP, as the load will.
+
+        The image was given a random root password. The official images put
+        it on every root account. The linuxserver image puts it on root@'%'
+        and leaves root@localhost, which a connection from inside the
+        container is matched to, without a password: the password is refused
+        there and none is accepted. ``spec.password`` becomes the one that
+        works. Returns ``(logged in, the first refusal)``.
+        """
+        refusal = ""
+        for password in dict.fromkeys((spec.password, "")):
+            code, output = self._exec(
+                container,
+                [spec.client or "mysql", "-h", "127.0.0.1", "--protocol=tcp", "-uroot", "-N", "-B", "-e", "SELECT 1"],
+                {"MYSQL_PWD": password} if password else None,
+            )
+            if code == 0:
+                spec.password = password
+                return True, ""
+            refusal = refusal or (output.strip().splitlines() or [f"exit {code}"])[-1][:200]
+            if not mysql_login_refused(output):
+                break
+        return False, refusal
+
     def _wait_ready(self, container, spec: _ServerSpec) -> tuple[bool, str]:
         deadline = time.monotonic() + self.ready_timeout_seconds
+        login_error = ""
         while True:
             try:
                 container.reload()
@@ -1531,8 +1562,14 @@ class RestoreDrillEngine:
                         code, _ = self._exec(
                             container,
                             [spec.admin, "ping", "-h", "127.0.0.1", "--protocol=tcp", "-uroot"],
-                            {"MYSQL_PWD": spec.password},
+                            spec.mysql_env(),
                         )
+                        if code == 0:
+                            # ping also answers 0 for a server that refuses
+                            # the login, and a server the drill cannot log in
+                            # to has not tested the dump.
+                            logged_in, login_error = self._mysql_login(container, spec)
+                            code = 0 if logged_in else 1
                     else:
                         code = None
                 except Exception:
@@ -1542,6 +1579,10 @@ class RestoreDrillEngine:
             if time.monotonic() >= deadline:
                 if not spec.is_postgres and not (spec.client and spec.admin):
                     return False, "no mysql/mariadb client found in the image"
+                if login_error:
+                    return False, (
+                        f"root could not log in to it after {int(self.ready_timeout_seconds)}s: {login_error}"
+                    )
                 return False, (f"not ready after {int(self.ready_timeout_seconds)}s: {self._log_tail(container)}")
             time.sleep(self.poll_seconds)
 
@@ -1574,7 +1615,7 @@ class RestoreDrillEngine:
             code = self._exec_long(container, ["sh", "-c", _PG_LOAD_SCRIPT], env, timeout)
             tool = "psql"
         else:
-            env = {"MYSQL_PWD": spec.password, "ARKIVE_DRILL_CLIENT": spec.client or "mysql"}
+            env = {**spec.mysql_env(), "ARKIVE_DRILL_CLIENT": spec.client or "mysql"}
             code = self._exec_long(container, ["sh", "-c", _MYSQL_LOAD_SCRIPT], env, timeout)
             tool = spec.client or "mysql"
         load_seconds = int(time.monotonic() - load_started)
@@ -1608,7 +1649,7 @@ class RestoreDrillEngine:
                     "-e",
                     _MYSQL_SYSTEM_COUNT_SQL.get(cand.db_name, _MYSQL_COUNT_SQL),
                 ],
-                {"MYSQL_PWD": spec.password},
+                spec.mysql_env(),
             )
         numbers = re.findall(r"^\s*(\d+)\s*$", output, re.MULTILINE)
         if code != 0 or not numbers:
