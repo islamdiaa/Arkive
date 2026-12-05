@@ -24,6 +24,15 @@ When a version is tagged, its section here becomes the GitHub release notes
   that also holds snapshots of another machine, or of restic used by hand, those were cut down to Arkive's keep
   settings as well, after every backup. Snapshots Arkive made under an earlier server name are now left alone too;
   remove them with restic if you no longer want them.
+- PostgreSQL servers are found in more images. Arkive knew a server by a short list of image names, so the
+  databases in `pgvector/pgvector`, `postgis/postgis`, `tensorchord/pgvecto-rs` (the image Immich's Compose file
+  used before `ghcr.io/immich-app/postgres`), `tensorchord/vchord-postgres`, `ankane/pgvector`, `imresamu/postgis`,
+  `paradedb/paradedb` and `pgautoupgrade/pgautoupgrade` were never listed and never dumped, and no warning said so.
+  The same happened to the official image when it came from another registry, such as
+  `public.ecr.aws/docker/library/postgres`, or was named by its digest alone, and to other images whose name ends
+  in `postgres`. [A database is not listed](docs/troubleshooting.md#a-database-is-not-listed) has the list.
+- A PostgreSQL container that depends on another PostgreSQL container in the same Compose project lists its own
+  databases. Arkive listed the other server's databases for it and never dumped its own.
 
 ## [0.7.1] - 2026-11-27
 

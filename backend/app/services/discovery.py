@@ -18,12 +18,26 @@ logger = logging.getLogger("arkive.discovery")
 
 # Image regex patterns for DB detection
 POSTGRES_PATTERNS = [
-    re.compile(r"^postgres(:\S+)?$"),
+    # The official image by any registry path, tag or digest, and every image
+    # whose name ends in "postgres" (ghcr.io/immich-app/postgres,
+    # tensorchord/vchord-postgres), as the postgres profile matches them.
+    re.compile(r"(^|/)[^/:@]*postgres([:@]\S+)?$"),
     re.compile(r"^library/postgres"),
     re.compile(r"^bitnami/postgresql"),
-    re.compile(r"^timescale/timescaledb"),
+    re.compile(r"(^|/)timescale/timescaledb"),
     re.compile(r"immich.*postgres"),
+    # Images that add an extension to the official one and start the server
+    # through its entrypoint, so psql and pg_dump work in them the same way.
+    re.compile(r"(^|/)(postgis|imresamu)/postgis([:@]|$)"),
+    re.compile(r"(^|/)(pgvector|ankane)/pgvector([:@]|$)"),
+    re.compile(r"(^|/)tensorchord/pgvecto-rs([:@]|$)"),
+    re.compile(r"(^|/)paradedb/paradedb([:@]|$)"),
+    re.compile(r"(^|/)pgautoupgrade/pgautoupgrade([:@]|$)"),
 ]
+# The profile of the PostgreSQL server image itself. A container that matches
+# it is the server. Every other profile with a postgres entry describes an app
+# whose database runs in another container.
+POSTGRES_SERVER_PROFILE = "postgres"
 MYSQL_PATTERNS = [
     re.compile(r"^mysql(:\S+)?$"),
     re.compile(r"^mariadb(:\S+)?$"),
@@ -610,8 +624,15 @@ class DiscoveryEngine:
                 target_container = container
                 target_env = env
                 target_resolved = False
+                # A container that matches the server's own profile holds its
+                # databases itself, whatever its image is called and whatever
+                # it depends on. Only an app's profile points to another
+                # container.
+                is_server = profile.get("name") == POSTGRES_SERVER_PROFILE
 
-                if companion_pattern:
+                if is_server:
+                    pass
+                elif companion_pattern:
                     for c in all_containers:
                         if re.search(companion_pattern, c.name):
                             target_container = c
@@ -648,7 +669,8 @@ class DiscoveryEngine:
                                 target_resolved = True
                                 break
 
-                if not target_resolved and self._detect_image_type(self._get_image_name(container)) != "postgres":
+                is_server = is_server or self._detect_image_type(self._get_image_name(container)) == "postgres"
+                if not target_resolved and not is_server:
                     logger.info(
                         "Profile %s: skipping postgres discovery for %s; no companion postgres container found",
                         profile["name"],
