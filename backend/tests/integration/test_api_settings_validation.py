@@ -28,6 +28,38 @@ def _errmsg(resp) -> str:
 
 
 # ===================================================================
+# GET /api/settings -- the time zone schedules run in
+# ===================================================================
+
+
+async def test_get_settings_reports_the_container_time_zone(client, monkeypatch):
+    """`server_timezone` is the container's zone (TZ), not the stored `timezone` setting."""
+    api_key = await setup_auth(client)
+    monkeypatch.setattr("tzlocal.get_localzone_name", lambda: "America/Phoenix")
+
+    resp = await client.get("/api/settings", headers=auth_headers(api_key))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["server_timezone"] == "America/Phoenix"
+    assert body["timezone"] == "UTC"
+
+
+async def test_server_timezone_falls_back_to_utc(monkeypatch):
+    """No zone name, or tzlocal failing, must not break the settings page."""
+    from app.api.settings import _server_timezone
+
+    monkeypatch.setattr("tzlocal.get_localzone_name", lambda: None)
+    assert _server_timezone() == "UTC"
+
+    def broken():
+        raise RuntimeError("no time zone configured")
+
+    monkeypatch.setattr("tzlocal.get_localzone_name", broken)
+    assert _server_timezone() == "UTC"
+
+
+# ===================================================================
 # 10. PUT /api/settings -- validation
 # ===================================================================
 

@@ -74,7 +74,7 @@ The dashboard shows "A backup job is overdue" and you get a **Backups overdue** 
 1. **Is the job running at all?** Look for recent runs on the Backups page. If there are none, check that the job is enabled and its schedule is right (Settings → Schedule shows the next run), and that `checks.scheduler` in `GET /api/status` is ok.
 2. **Are the runs good?** Runs that `failed`, or `partial` runs that didn't write a snapshot or (for database jobs) dumped no database, don't count. Fix the reason shown on the run.
 3. **Is the window too short?** If a job legitimately runs less often than its schedule suggests, set **Overdue after (hours)** under Settings → Monitoring.
-4. **Is the time zone right?** Schedules follow the container's `TZ` variable.
+4. **Is the time zone right?** Schedules follow the container's `TZ` variable. Settings → General shows the zone in use.
 
 The dashboard alert clears as soon as the job has a good run again, and the heartbeat resumes at the next 15-minute check. See [Overdue backups and heartbeat](monitoring.md) for the exact rules.
 

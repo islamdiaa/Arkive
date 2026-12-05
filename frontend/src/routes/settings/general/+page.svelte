@@ -17,7 +17,8 @@
   import { describeCron } from '$lib/utils/schedule';
 
   let serverName = '';
-  let timezone = 'UTC';
+  // The container's time zone (its TZ variable). Schedules run in it; it is not a setting.
+  let serverTimezone = 'UTC';
   let retentionDays = 30;
   let keepDaily = 7;
   let keepWeekly = 4;
@@ -39,12 +40,12 @@
   let originalValues = '';
   function snapshot(): string {
     return JSON.stringify({
-      serverName, timezone, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
+      serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
       dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
     });
   }
   $: currentValues = JSON.stringify({
-    serverName, timezone, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
+    serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
     dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
   });
   $: isDirty = !loading && originalValues !== currentValues;
@@ -59,13 +60,6 @@
     { value: 'gzip', label: 'gzip — smaller local dump folder, larger repository growth' },
   ];
 
-  const timezones = [
-    'UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
-    'Europe/London', 'Europe/Berlin', 'Europe/Paris', 'Asia/Tokyo', 'Asia/Shanghai',
-    'Australia/Sydney', 'Pacific/Auckland',
-  ];
-
-  const timezoneOptions = timezones.map(tz => ({ value: tz, label: tz }));
   const logLevelOptions = [
     { value: 'DEBUG', label: 'Debug' },
     { value: 'INFO', label: 'Info' },
@@ -77,7 +71,7 @@
     try {
       const data = await api.getSettings();
       serverName = data.server_name || '';
-      timezone = data.timezone || 'UTC';
+      serverTimezone = data.server_timezone || 'UTC';
       retentionDays = data.retention_days || 30;
       keepDaily = data.keep_daily || 7;
       keepWeekly = data.keep_weekly || 4;
@@ -104,7 +98,7 @@
 
   async function save() {
     const values = {
-      server_name: serverName, timezone,
+      server_name: serverName,
       retention_days: retentionDays,
       keep_daily: keepDaily, keep_weekly: keepWeekly, keep_monthly: keepMonthly,
       log_level: logLevel,
@@ -154,7 +148,7 @@
   {#if loading}
     <div class="card animate-skeleton h-64"></div>
   {:else}
-    <SectionCard title="Server" description="Identity and timezone settings for this Arkive instance">
+    <SectionCard title="Server" description="Name and time zone of this Arkive instance">
       <div class="grid grid-cols-2 gap-4">
         <FormInput
           id="server-name"
@@ -162,11 +156,12 @@
           bind:value={serverName}
           placeholder="my-unraid-server"
         />
-        <FormSelect
+        <FormInput
           id="timezone"
           label="Timezone"
-          bind:value={timezone}
-          options={timezoneOptions}
+          value={serverTimezone}
+          disabled
+          hint="Schedules run in this time zone. It is the container's: set the TZ variable to change it. Unraid passes the server's time zone."
         />
       </div>
     </SectionCard>
