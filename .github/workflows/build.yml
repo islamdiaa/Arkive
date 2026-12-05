@@ -317,6 +317,12 @@ jobs:
             type=sha,prefix=
             type=raw,value=latest,enable=${{ steps.release_tag.outputs.latest == 'true' }}
 
+      # The Dockerfile rebuilds its OS-package layer when this value changes,
+      # so an image built from the cache still gets the day's Debian updates.
+      - name: Date for the OS-package layer
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -331,6 +337,7 @@ jobs:
             BUILD_DATE=${{ github.event.head_commit.timestamp }}
             VCS_REF=${{ github.sha }}
             VERSION=${{ steps.meta.outputs.version }}
+            APT_REFRESH=${{ steps.day.outputs.day }}
 
       - name: Scan Docker image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0

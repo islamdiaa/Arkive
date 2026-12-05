@@ -50,7 +50,7 @@ RUN git clone --depth 1 --branch "v${RCLONE_VERSION}" https://github.com/rclone/
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
 ARG TARGETARCH
-ARG VERSION=0.7.1
+ARG VERSION=0.7.2
 
 # OCI image metadata
 LABEL org.opencontainers.image.title="Arkive" \
@@ -62,8 +62,12 @@ LABEL org.opencontainers.image.title="Arkive" \
       maintainer="islamdiaa"
 
 # System dependencies (includes WeasyPrint requirements: pango, cairo, gdk-pixbuf).
-# The upgrade picks up Debian security fixes newer than the base image.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+# The upgrade picks up Debian security fixes newer than the base image. CI
+# passes the date as APT_REFRESH, so this layer is rebuilt once a day instead
+# of coming from the build cache with older packages.
+ARG APT_REFRESH=
+RUN echo "OS packages as of ${APT_REFRESH:-this build}" && \
+    apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     sqlite3 curl tini ca-certificates \
     libpango-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
     libffi-dev libglib2.0-0 && \

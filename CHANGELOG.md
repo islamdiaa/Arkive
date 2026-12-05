@@ -9,6 +9,17 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-05
+
+Arkive 0.7.2 finds databases that earlier releases did not list or back up: the SQLite databases of apps mapped by a pool path on an Unraid server whose pool is not called `cache`, and PostgreSQL servers in images such as `pgvector/pgvector`, `tensorchord/pgvecto-rs` and `postgis/postgis`. It also stops retention from thinning the snapshots other machines keep in the same repository, and it can log in to a LinuxServer MariaDB whose root account has no password inside the container; the dumps or the restore drills of such a server failed with `Access denied`. The pool path and time zone fixes came from reports by @gmichaelr, the MariaDB fix from a report by @techanonymous.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.0 and 0.7.1.
+- If your apps are mapped by a pool path such as `/mnt/nvme/appdata/<app>`, the first backup after the upgrade lists and dumps their SQLite databases, so it may be much larger. Check the Databases page afterwards and exclude the ones you don't want.
+- If a PostgreSQL server runs in one of the images named under Fixed, the first backup after the upgrade lists and dumps its databases too. That run takes longer, and the dump folder grows by their size.
+- If you run a LinuxServer MariaDB container, restore drills of its dumps no longer fail with `Access denied for user 'root'@'localhost'`. If its dumps failed with that error too, the first backup after the upgrade dumps its databases.
+- If another machine, or restic used by hand, keeps snapshots in the same repository as Arkive: Arkive no longer thins them. Run that machine's own retention for them.
+- The Timezone list under Settings → General is gone. Nothing changes for your schedules: they always ran in the container's time zone, and the page now shows which one that is.
+
 ### Fixed
 - SQLite databases are found when an app's folder is mapped by the path of a pool with a name other than `cache`,
   such as `/mnt/nvme/appdata/vaultwarden`. Arkive translated only `/mnt/cache/...` and `/mnt/diskN/...` to the user
@@ -44,6 +55,19 @@ When a version is tagged, its section here becomes the GitHub release notes
   one and then the application user. The restore plan's command does the same.
 - A restore drill that cannot log in to its throwaway MariaDB or MySQL server is recorded as skipped, with the
   reason. It was reported as a failed restore although the dump had not been tested.
+
+### Security
+- The image has Debian's libzstd 1.5.4+dfsg2-5+deb12u1, which fixes CVE-2026-124851: crafted compressed data could
+  make the decompressor return the contents of an internal buffer. Trivy reports it as HIGH on 0.7.1. Arkive does
+  not decompress outside data with that library (in the image it mainly serves curl, which only calls Arkive's own
+  health check), and the update clears the finding.
+- The image has Debian's zlib 1:1.2.13.dfsg-1+deb12u1, which fixes CVE-2026-85091, a heap overflow in zlib's
+  functions for writing gzip files (`gzwrite` and its relatives). Trivy reports it as HIGH on 0.7.1. Arkive does
+  not call those functions: Python's `gzip` and `zlib` modules use another part of the library.
+- The image has Debian's libtiff 4.5.0-6+deb12u5, which fixes CVE-2026-12912, a heap overflow when a crafted
+  PixarLog-compressed TIFF image is decoded, and CVE-2026-52490 in the `tiffcrop` command-line tool. Trivy reports
+  both as HIGH on 0.7.1. libtiff is in the image because gdk-pixbuf depends on it. Arkive opens no TIFF images, and
+  the image does not contain `tiffcrop`.
 
 ## [0.7.1] - 2026-11-27
 
@@ -276,7 +300,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/islamdiaa/Arkive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/islamdiaa/Arkive/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/islamdiaa/Arkive/compare/v0.5.0...v0.6.0
