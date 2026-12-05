@@ -11,19 +11,33 @@ import yaml
 
 from app.core.config import ArkiveConfig
 from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
-from app.services.db_dumper import mysql_credentials_from_env, postgres_user_from_env
+from app.services.db_dumper import mysql_login_candidates, mysql_login_refused, postgres_user_from_env
 from app.utils.redact import redact_credentials
 
 logger = logging.getLogger("arkive.discovery")
 
 # Image regex patterns for DB detection
 POSTGRES_PATTERNS = [
-    re.compile(r"^postgres(:\S+)?$"),
+    # The official image by any registry path, tag or digest, and every image
+    # whose name ends in "postgres" (ghcr.io/immich-app/postgres,
+    # tensorchord/vchord-postgres), as the postgres profile matches them.
+    re.compile(r"(^|/)[^/:@]*postgres([:@]\S+)?$"),
     re.compile(r"^library/postgres"),
     re.compile(r"^bitnami/postgresql"),
-    re.compile(r"^timescale/timescaledb"),
+    re.compile(r"(^|/)timescale/timescaledb"),
     re.compile(r"immich.*postgres"),
+    # Images that add an extension to the official one and start the server
+    # through its entrypoint, so psql and pg_dump work in them the same way.
+    re.compile(r"(^|/)(postgis|imresamu)/postgis([:@]|$)"),
+    re.compile(r"(^|/)(pgvector|ankane)/pgvector([:@]|$)"),
+    re.compile(r"(^|/)tensorchord/pgvecto-rs([:@]|$)"),
+    re.compile(r"(^|/)paradedb/paradedb([:@]|$)"),
+    re.compile(r"(^|/)pgautoupgrade/pgautoupgrade([:@]|$)"),
 ]
+# The profile of the PostgreSQL server image itself. A container that matches
+# it is the server. Every other profile with a postgres entry describes an app
+# whose database runs in another container.
+POSTGRES_SERVER_PROFILE = "postgres"
 MYSQL_PATTERNS = [
     re.compile(r"^mysql(:\S+)?$"),
     re.compile(r"^mariadb(:\S+)?$"),
@@ -99,6 +113,9 @@ SKIP_DIRS = {
     "restores",
 }
 SKIP_FILES = {"Thumbs.db"}
+# Names in /mnt on Unraid that are not pools: the user-share views, and where
+# the Unassigned Devices plugin mounts disks and network shares.
+NOT_POOL_NAMES = {"user", "user0", "disks", "remotes", "addons", "rootshare"}
 # File names the bind-mount scan looks at; the SQLite header decides.
 SQLITE_SUFFIXES = (".sqlite3", ".sqlite", ".db")
 MAX_DEPTH = 3
@@ -154,12 +171,21 @@ class DiscoveryEngine:
         return None
 
     def _rewrite_path(self, host_path: str) -> str:
-        """Rewrite Unraid cache/disk paths to /mnt/user/ paths."""
+        """Rewrite Unraid pool and array-disk paths to /mnt/user/ paths."""
         if host_path.startswith("/mnt/cache/"):
             return host_path.replace("/mnt/cache/", "/mnt/user/", 1)
         match = re.match(r"^/mnt/disk\d+/(.+)$", host_path)
         if match:
             return f"/mnt/user/{match.group(1)}"
+        # A pool can have any name (/mnt/nvme/appdata/app), and Arkive sees its
+        # folders only as user shares. Other systems keep their own data under
+        # /mnt too, so the path changes only when Arkive cannot see it as it
+        # stands and the same folder exists under the user shares.
+        match = re.match(r"^/mnt/([^/]+)/(.+)$", host_path)
+        if match and match.group(1) not in NOT_POOL_NAMES and not os.path.exists(host_path):
+            candidate = os.path.join(str(self.config.user_shares_path), match.group(2))
+            if os.path.exists(candidate):
+                return candidate
         return host_path
 
     def _get_env_vars(self, container) -> dict[str, str]:
@@ -444,11 +470,26 @@ class DiscoveryEngine:
     def _mysql_query(self, container, env: dict, sql: str) -> tuple[list[str] | None, str]:
         """Run a read-only query with the container's mariadb/mysql client.
 
-        Returns ``(rows, "")`` on success, ``(None, error)`` on failure.
+        Returns ``(rows, "")`` on success, ``(None, error)`` on failure. When
+        the server refuses a login the next one is tried
+        (``mysql_login_candidates``); the error is the first login's.
         """
-        user, password = mysql_credentials_from_env(env)
+        first_error = ""
+        for user, password in mysql_login_candidates(env):
+            rows, error, refused = self._mysql_query_as(container, user, password, sql)
+            if rows is not None:
+                return rows, ""
+            first_error = first_error or error
+            if not refused:
+                break
+        return None, first_error
+
+    @staticmethod
+    def _mysql_query_as(container, user: str, password: str, sql: str) -> tuple[list[str] | None, str, bool]:
+        """``_mysql_query`` with one login: ``(rows, error, login refused)``."""
         exec_env = {"MYSQL_PWD": password} if password else {}
         error = ""
+        refused = False
         for client in _MYSQL_CLIENTS:
             try:
                 exit_code, output = container.exec_run(
@@ -457,12 +498,12 @@ class DiscoveryEngine:
                     demux=True,
                 )
             except Exception as e:
-                return None, redact_credentials(str(e))[:200] or type(e).__name__
+                return None, redact_credentials(str(e))[:200] or type(e).__name__, False
             stdout, stderr = output if isinstance(output, tuple) else (output, b"")
             if exit_code == 0:
                 # No rows (a server without application databases) is no output at all.
                 text = stdout.decode(errors="replace") if isinstance(stdout, (bytes, bytearray)) else ""
-                return [line for line in text.splitlines() if line.strip()], ""
+                return [line for line in text.splitlines() if line.strip()], "", False
             message = ""
             for stream in (stderr, stdout):
                 if isinstance(stream, (bytes, bytearray)) and stream.strip():
@@ -471,8 +512,9 @@ class DiscoveryEngine:
             error = redact_credentials(message)[:200] or f"{client} exited with code {exit_code}"
             if exit_code in (126, 127) or "executable file not found" in message:
                 continue  # this image ships the other client
+            refused = mysql_login_refused(message)
             break
-        return None, error
+        return None, error, refused
 
     def _mysql_databases(self, container, env: dict, configured_db: str) -> list[DiscoveredDatabase]:
         """All databases to dump for a MariaDB/MySQL container.
@@ -566,7 +608,7 @@ class DiscoveryEngine:
     ) -> list[DiscoveredDatabase]:
         """Detect databases based on profile definition."""
         dbs = []
-        missing_sqlite: list[str] = []
+        missing_sqlite: list[tuple[str, str | None]] = []
         for db_def in profile.get("databases", []):
             db_type = db_def.get("type", "")
 
@@ -590,7 +632,7 @@ class DiscoveryEngine:
                         )
                     )
                 else:
-                    missing_sqlite.append(container_path)
+                    missing_sqlite.append((container_path, host_path))
 
             elif db_type == "postgres":
                 # Check for companion container
@@ -598,8 +640,15 @@ class DiscoveryEngine:
                 target_container = container
                 target_env = env
                 target_resolved = False
+                # A container that matches the server's own profile holds its
+                # databases itself, whatever its image is called and whatever
+                # it depends on. Only an app's profile points to another
+                # container.
+                is_server = profile.get("name") == POSTGRES_SERVER_PROFILE
 
-                if companion_pattern:
+                if is_server:
+                    pass
+                elif companion_pattern:
                     for c in all_containers:
                         if re.search(companion_pattern, c.name):
                             target_container = c
@@ -636,7 +685,8 @@ class DiscoveryEngine:
                                 target_resolved = True
                                 break
 
-                if not target_resolved and self._detect_image_type(self._get_image_name(container)) != "postgres":
+                is_server = is_server or self._detect_image_type(self._get_image_name(container)) == "postgres"
+                if not target_resolved and not is_server:
                     logger.info(
                         "Profile %s: skipping postgres discovery for %s; no companion postgres container found",
                         profile["name"],
@@ -711,14 +761,23 @@ class DiscoveryEngine:
                 logger.info(
                     "Profile %s: %s not found on host; found %d SQLite database(s) by scanning the mounts of %s",
                     profile["name"],
-                    ", ".join(missing_sqlite),
+                    ", ".join(container_path for container_path, _ in missing_sqlite),
                     len(scanned),
                     container.name,
                 )
                 dbs.extend(scanned)
             else:
-                for container_path in missing_sqlite:
-                    logger.warning("Profile %s: SQLite path %s not found on host", profile["name"], container_path)
+                # Name the host path as well: when Arkive cannot see a folder
+                # (a share that is not mapped into its container), that path
+                # is what the user has to compare with their mappings.
+                for container_path, host_path in missing_sqlite:
+                    where = f"looked for {host_path}" if host_path else "no mapped folder of the container holds it"
+                    logger.warning(
+                        "Profile %s: SQLite path %s not found on host (%s)",
+                        profile["name"],
+                        container_path,
+                        where,
+                    )
 
         return dbs
 

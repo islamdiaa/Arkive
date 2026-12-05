@@ -9,6 +9,66 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-05
+
+Arkive 0.7.2 finds databases that earlier releases did not list or back up: the SQLite databases of apps mapped by a pool path on an Unraid server whose pool is not called `cache`, and PostgreSQL servers in images such as `pgvector/pgvector`, `tensorchord/pgvecto-rs` and `postgis/postgis`. It also stops retention from thinning the snapshots other machines keep in the same repository, and it can log in to a LinuxServer MariaDB whose root account has no password inside the container; the dumps or the restore drills of such a server failed with `Access denied`. The pool path and time zone fixes came from reports by @gmichaelr, the MariaDB fix from a report by @techanonymous.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.0 and 0.7.1.
+- If your apps are mapped by a pool path such as `/mnt/nvme/appdata/<app>`, the first backup after the upgrade lists and dumps their SQLite databases, so it may be much larger. Check the Databases page afterwards and exclude the ones you don't want.
+- If a PostgreSQL server runs in one of the images named under Fixed, the first backup after the upgrade lists and dumps its databases too. That run takes longer, and the dump folder grows by their size.
+- If you run a LinuxServer MariaDB container, restore drills of its dumps no longer fail with `Access denied for user 'root'@'localhost'`. If its dumps failed with that error too, the first backup after the upgrade dumps its databases.
+- If another machine, or restic used by hand, keeps snapshots in the same repository as Arkive: Arkive no longer thins them. Run that machine's own retention for them.
+- The Timezone list under Settings → General is gone. Nothing changes for your schedules: they always ran in the container's time zone, and the page now shows which one that is.
+
+### Fixed
+- SQLite databases are found when an app's folder is mapped by the path of a pool with a name other than `cache`,
+  such as `/mnt/nvme/appdata/vaultwarden`. Arkive translated only `/mnt/cache/...` and `/mnt/diskN/...` to the user
+  share it reads, so on a server with another pool name it listed none of those apps' SQLite databases and logged
+  `SQLite path ... not found on host` (#142). The share still has to be mapped into Arkive, as `/mnt/user/appdata`
+  is by the Unraid template.
+- The `not found on host` warning names the host path Arkive looked for.
+- Settings → General shows the time zone the schedules run in, which is the container's (its `TZ` variable; Unraid
+  passes the server's). The page used to offer a list of 12 zones, and the choice was saved and never used, so a
+  zone that was not on the list, such as `America/Phoenix`, looked unsupported (#141). The settings API reports the
+  zone as `server_timezone`.
+- Retention only thins this server's snapshots. Arkive ran `restic forget` without a host filter, so in a repository
+  that also holds snapshots of another machine, or of restic used by hand, those were cut down to Arkive's keep
+  settings as well, after every backup. Snapshots Arkive made under an earlier server name are now left alone too;
+  remove them with restic if you no longer want them.
+- PostgreSQL servers are found in more images. Arkive knew a server by a short list of image names, so the
+  databases in `pgvector/pgvector`, `postgis/postgis`, `tensorchord/pgvecto-rs` (the image Immich's Compose file
+  used before `ghcr.io/immich-app/postgres`), `tensorchord/vchord-postgres`, `ankane/pgvector`, `imresamu/postgis`,
+  `paradedb/paradedb` and `pgautoupgrade/pgautoupgrade` were never listed and never dumped, and no warning said so.
+  The same happened to the official image when it came from another registry, such as
+  `public.ecr.aws/docker/library/postgres`, or was named by its digest alone, and to other images whose name ends
+  in `postgres`. [A database is not listed](docs/troubleshooting.md#a-database-is-not-listed) has the list.
+- A PostgreSQL container that depends on another PostgreSQL container in the same Compose project lists its own
+  databases. Arkive listed the other server's databases for it and never dumped its own.
+- Databases in a LinuxServer MariaDB container are backed up, and their restore drills pass (#151). That image
+  gives `MYSQL_ROOT_PASSWORD` to `root@'%'`, and in a data folder it has set up since January 2025 it leaves
+  `root@localhost` without a password. Arkive runs its clients inside the container, where the server takes root
+  for `root@localhost` and refused the password: `Access denied for user 'root'@'localhost' (using password: YES)`.
+  For such a container with a root password in its environment, Arkive listed only the database named there,
+  every dump and the users-and-grants dump failed, and a guided restore stopped at its first check. A restore
+  drill of a LinuxServer MariaDB dump failed the same way even when the real server still took the password,
+  because a drill starts a new server from the image. When the password is refused, Arkive now tries root without
+  one and then the application user. The restore plan's command does the same.
+- A restore drill that cannot log in to its throwaway MariaDB or MySQL server is recorded as skipped, with the
+  reason. It was reported as a failed restore although the dump had not been tested.
+
+### Security
+- The image has Debian's libzstd 1.5.4+dfsg2-5+deb12u1, which fixes CVE-2026-124851: crafted compressed data could
+  make the decompressor return the contents of an internal buffer. Trivy reports it as HIGH on 0.7.1. Arkive does
+  not decompress outside data with that library (in the image it mainly serves curl, which only calls Arkive's own
+  health check), and the update clears the finding.
+- The image has Debian's zlib 1:1.2.13.dfsg-1+deb12u1, which fixes CVE-2026-85091, a heap overflow in zlib's
+  functions for writing gzip files (`gzwrite` and its relatives). Trivy reports it as HIGH on 0.7.1. Arkive does
+  not call those functions: Python's `gzip` and `zlib` modules use another part of the library.
+- The image has Debian's libtiff 4.5.0-6+deb12u5, which fixes CVE-2026-12912, a heap overflow when a crafted
+  PixarLog-compressed TIFF image is decoded, and CVE-2026-52490 in the `tiffcrop` command-line tool. Trivy reports
+  both as HIGH on 0.7.1. libtiff is in the image because gdk-pixbuf depends on it. Arkive opens no TIFF images, and
+  the image does not contain `tiffcrop`.
+
 ## [0.7.1] - 2026-11-27
 
 Arkive 0.7.1 finds SQLite databases that earlier releases did not list, and its image is rebuilt on current Debian packages.
@@ -240,7 +300,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/islamdiaa/Arkive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/islamdiaa/Arkive/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/islamdiaa/Arkive/compare/v0.5.0...v0.6.0

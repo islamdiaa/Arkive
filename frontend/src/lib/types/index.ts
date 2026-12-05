@@ -228,6 +228,8 @@ export interface ArkiveSettings {
   backup_timeout_minutes?: number;
   server_name: string;
   timezone: string;
+  /** The container's time zone, the one schedules run in. Read-only. */
+  server_timezone?: string;
   retention_days: number;
   keep_daily: number;
   keep_weekly: number;

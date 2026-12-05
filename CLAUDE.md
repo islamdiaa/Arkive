@@ -27,7 +27,7 @@ This repo is now the clean public repository:
 
 ## Current Repo State
 
-Branch: `main` (v0.7.1). The v0.3.0 hardening and v0.4.0 "knowing the backups
+Branch: `main` (v0.7.2). The v0.3.0 hardening and v0.4.0 "knowing the backups
 work" releases landed together in PR #52; sections 12 and 13 below describe
 them, section 17 describes v0.5.0 and what v0.6.0 added to it, and section 18
 describes v0.7.0. Use `git log` for the commit history and `CHANGELOG.md` for
@@ -658,8 +658,9 @@ CI (`.github/workflows/build.yml`) runs on every PR:
 "Release tests" (`.github/workflows/release-tests.yml`) builds the image once
 and runs the upgrade-path test (from 0.2.4 and the two previous releases), the
 restore round trip and the guided round trip on hosted runners. It triggers on
-pull requests that touch the image, the schema, the dump and restore code, the
-harnesses or the version files (so every release pull request), and from the
+pull requests that touch the image, the schema, discovery and the app profiles,
+the dump and restore code, the harnesses or the version files (so every
+release pull request), and from the
 Actions tab. Run the heavy harnesses there, not on a machine that also runs
 real workloads: they start a privileged Docker daemon and several database
 servers.
@@ -783,7 +784,7 @@ If picking this repo up cold:
 
 ## Last Known Intent
 
-At the time this handoff was updated (v0.7.1):
+At the time this handoff was updated (v0.7.2):
 - v0.3.0/v0.4.0 were merged (PR #52) after two rounds of adversarial review;
   the invariants that came out of it are listed at the end of section 13
 - the long-running production install that motivated section 12 runs v0.4.0
@@ -817,6 +818,41 @@ At the time this handoff was updated (v0.7.1):
   is scanned like an app without a profile (Overseerr from linuxserver keeps
   its data in `/config`, the profile says `/app/config`). The image is rebuilt
   for Debian's libpam update
+- v0.7.2 fixed the first two bug reports from an outside user. Discovery
+  reads SQLite files through the user shares mapped into Arkive, so
+  `_rewrite_path` turns a bind-mount source on any pool
+  (`/mnt/<pool>/<share>/...`, not only `/mnt/cache`) into its `/mnt/user` path
+  when Arkive cannot see the path as it stands and the folder exists under the
+  user shares; `NOT_POOL_NAMES` lists what is not a pool. The "not found on
+  host" warning names the host path that was looked for. Settings → General
+  shows the container's time zone (`server_timezone` in `GET /api/settings`):
+  schedules run in it, and the stored `timezone` setting is read by nothing
+  and must not start to apply, because existing installs have it at `UTC`. CI
+  passes the date to the image build as `APT_REFRESH`, so the layer that runs
+  `apt-get upgrade` is rebuilt daily and an image scan never judges packages
+  from an older cached layer. `BackupEngine.forget` passes `--host=<this
+  server's snapshot host name>`: without it restic applies the keep policy to
+  every host in the repository, and that thinned other machines' snapshots.
+  `POSTGRES_PATTERNS` knows the official image by any registry path, tag or
+  digest, every image whose name ends in `postgres`, and the pgvector,
+  pgvecto-rs, PostGIS, ParadeDB and pgautoupgrade images; before, their
+  databases were never listed. A container that matches the `postgres`
+  profile is the server itself (`POSTGRES_SERVER_PROFILE`): it is not skipped
+  and it is not resolved to a companion. Add an image name only after
+  checking that `psql` and `pg_dump` work in it without a password, which is
+  how Arkive runs them: `bitnami/postgresql` is on the list and its dumps
+  fail (`fe_sendauth: no password supplied`). MariaDB/MySQL logins come from
+  `mysql_login_candidates` (`db_dumper.py`): the login used before, then
+  root without a password, then the app user, and the next one only when
+  the server refuses a login (`mysql_login_refused`: error 1045 or 1698).
+  The linuxserver image gives `MYSQL_ROOT_PASSWORD` to `root@'%'` and, in
+  data folders set up since January 2025, leaves `root@localhost` without a
+  password; a client inside the container is `root@localhost`, so the
+  password is refused there. Discovery, the dumps, the accounts dump (root
+  only), the guided restore and the restore plan's command all follow that
+  order. The drill logs in with `SELECT 1` before it calls its MariaDB or
+  MySQL server ready (`mariadb-admin ping` exits 0 for a refused login); a
+  server it cannot log in to is `skipped`, never a failed restore (#151)
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still

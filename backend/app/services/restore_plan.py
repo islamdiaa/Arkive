@@ -351,11 +351,20 @@ class RestorePlanGenerator:
         ``-p`` is passed only when a root password is set. A bare ``-p``
         (MYSQL_ALLOW_EMPTY_PASSWORD setups) makes the client ask for one, and
         with no TTY it reads the "password" from stdin: the dump's first line.
+
+        The password is left out as well when the server refuses it and lets
+        root in without one. The linuxserver image sets servers up that way:
+        MYSQL_ROOT_PASSWORD goes to root@'%', and root@localhost, which a
+        client inside the container is, has none. The two test logins read
+        nothing from stdin, so the dump reaches the last command whole.
         """
         return (
             f"docker exec -i {container} sh -c "
-            '\'p="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; '
-            'exec "$(command -v mariadb || command -v mysql)" -uroot ${p:+"-p$p"}\''
+            '\'c="$(command -v mariadb || command -v mysql)"; '
+            'p="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; '
+            'if [ -n "$p" ] && ! "$c" -uroot "-p$p" -e "SELECT 1" </dev/null >/dev/null 2>&1 '
+            '&& "$c" -uroot -e "SELECT 1" </dev/null >/dev/null 2>&1; then p=; fi; '
+            'exec "$c" -uroot ${p:+"-p$p"}\''
         )
 
     @staticmethod

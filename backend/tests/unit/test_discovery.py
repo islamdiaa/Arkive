@@ -1,6 +1,7 @@
 """Tests for the discovery service — 10 test cases."""
 
 import sqlite3
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -378,6 +379,160 @@ class TestDiscovery:
         assert found == []
         assert "SQLite path /app/config/db/db.sqlite3 not found on host" in caplog.text
 
+    def test_rewrite_path_maps_a_named_pool_to_the_user_share(self, mock_config, tmp_path):
+        """A pool is not always called cache: /mnt/<pool>/<share>/... is /mnt/user/<share>/..."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "vaultwarden"
+        appdata.mkdir(parents=True)
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path("/mnt/arkive-test-pool/appdata/Docker/vaultwarden") == str(appdata)
+        # The two names that were always rewritten still are, visible or not.
+        assert engine._rewrite_path("/mnt/cache/appdata/app") == "/mnt/user/appdata/app"
+        assert engine._rewrite_path("/mnt/disk3/appdata/app") == "/mnt/user/appdata/app"
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "/mnt/arkive-test-pool/other-share/app",  # that share is not visible to Arkive
+            "/mnt/disks/appdata/app",  # Unassigned Devices, not a pool
+            "/mnt/remotes/appdata/app",
+            "/mnt/user0/appdata/app",
+            "/mnt/arkive-test-pool",  # a whole pool
+            "/srv/appdata/app",
+        ],
+    )
+    def test_rewrite_path_leaves_other_paths_alone(self, mock_config, tmp_path, source):
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user" / "appdata" / "app").mkdir(parents=True)
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path(source) == source
+
+    def test_rewrite_path_keeps_a_path_arkive_can_see(self, mock_config, tmp_path, monkeypatch):
+        """Outside Unraid, /mnt/data/app is just a folder; when it is mapped into Arkive it stays."""
+        import os
+
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user" / "app").mkdir(parents=True)
+        real_exists = os.path.exists
+        monkeypatch.setattr(os.path, "exists", lambda p: str(p) == "/mnt/data/app" or real_exists(p))
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert engine._rewrite_path("/mnt/data/app") == "/mnt/data/app"
+
+    def test_profile_sqlite_on_a_named_pool_is_found(self, mock_config, tmp_path):
+        """Vaultwarden mapped by its pool path (/mnt/<pool>/appdata/...) is found through the user share."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "vaultwarden"
+        appdata.mkdir(parents=True)
+        _make_sqlite(appdata / "db.sqlite3")
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "vaultwarden",
+            ["vaultwarden/server:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/appdata/Docker/vaultwarden",
+                    "Destination": "/data",
+                    "RW": True,
+                }
+            ],
+        )
+        profile = {
+            "name": "vaultwarden",
+            "databases": [{"type": "sqlite", "path": "/data/db.sqlite3", "method": "host_sqlite3_backup"}],
+        }
+
+        found = engine._detect_from_profile(container, profile, engine._get_mounts(container), {}, [container])
+
+        assert [(db.db_type, db.db_name, db.host_path) for db in found] == [
+            ("sqlite", "db.sqlite3", str(appdata / "db.sqlite3"))
+        ]
+
+    def test_mount_scan_covers_a_named_pool(self, mock_config, tmp_path):
+        """An app without a profile, mapped by its pool path, is scanned through the user share."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        appdata = tmp_path / "user" / "appdata" / "Docker" / "someapp"
+        appdata.mkdir(parents=True)
+        _make_sqlite(appdata / "app.db")
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "someapp",
+            ["example/someapp:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/appdata/Docker/someapp",
+                    "Destination": "/config",
+                    "RW": True,
+                }
+            ],
+        )
+
+        found = engine._detect_sqlite_from_mounts(container, engine._get_mounts(container))
+
+        assert [db.host_path for db in found] == [str(appdata / "app.db")]
+
+    def test_profile_sqlite_path_miss_names_the_host_path(self, mock_config, tmp_path, caplog):
+        """The warning says where Arkive looked, so a share it cannot see can be told from a missing file."""
+        from app.services.discovery import DiscoveryEngine
+
+        mock_config.user_shares_path = tmp_path / "user"
+        (tmp_path / "user").mkdir()
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+        container = _make_container(
+            "overseerr",
+            ["sctx/overseerr:latest"],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/arkive-test-pool/docker-data/overseerr",
+                    "Destination": "/app/config",
+                    "RW": True,
+                }
+            ],
+        )
+
+        with caplog.at_level("INFO", logger="arkive.discovery"):
+            found = engine._detect_from_profile(
+                container, _OVERSEERR_PROFILE, engine._get_mounts(container), {}, [container]
+            )
+
+        assert found == []
+        assert (
+            "Profile overseerr: SQLite path /app/config/db/db.sqlite3 not found on host "
+            "(looked for /mnt/arkive-test-pool/docker-data/overseerr/db/db.sqlite3)"
+        ) in caplog.text
+
+        with caplog.at_level("INFO", logger="arkive.discovery"):
+            engine._detect_from_profile(container, _OVERSEERR_PROFILE, [], {}, [container])
+
+        assert "not found on host (no mapped folder of the container holds it)" in caplog.text
+
     @pytest.mark.asyncio
     async def test_scan_skips_current_arkive_container(self, mock_config, monkeypatch):
         """Arkive should not discover its own container and config volume."""
@@ -438,3 +593,186 @@ class TestDiscovery:
         containers = await DiscoveryEngine(docker, mock_config).scan()
 
         assert [container.name for container in containers] == ["vaultwarden"]
+
+
+# Image names as people run them, and registry.example ones for the general
+# forms. The servers start PostgreSQL the way the official image does, so psql
+# and pg_dump work in them as they do in postgres.
+_PG_SERVER_IMAGES = [
+    "postgres:16",
+    "postgres",
+    "postgres@sha256:" + "0" * 64,
+    "docker.io/library/postgres:16",
+    "public.ecr.aws/docker/library/postgres:16",
+    "registry.example/team/postgres:16",
+    "registry.example:5000/team/app-postgres@sha256:" + "0" * 64,
+    "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+    "tensorchord/pgvecto-rs:pg14-v0.2.0",
+    "docker.io/tensorchord/pgvecto-rs:pg14-v0.2.0@sha256:" + "0" * 64,
+    "tensorchord/vchord-postgres:pg17-v0.4.3",
+    "pgvector/pgvector:pg16",
+    "pgvector/pgvector@sha256:" + "0" * 64,
+    "ankane/pgvector:latest",
+    "postgis/postgis:16-3.4",
+    "imresamu/postgis:16-3.4",
+    "paradedb/paradedb:latest",
+    "pgautoupgrade/pgautoupgrade:17-alpine",
+    "timescale/timescaledb:latest-pg16",
+    "bitnami/postgresql:16",
+]
+_NOT_PG_SERVER_IMAGES = [
+    "prometheuscommunity/postgres-exporter:v0.15.0",
+    "quay.io/prometheuscommunity/postgres-exporter:v0.15.0",
+    "dpage/pgadmin4:latest",
+    "postgrest/postgrest:v12.2.3",
+    "edoburu/pgbouncer:latest",
+    "prodrigestivill/postgres-backup-local:16",
+    "ghcr.io/umami-software/umami:postgresql-latest",
+    "registry.example/team/app:postgres",
+    "ghcr.io/immich-app/immich-server:release",
+    "ghcr.io/paperless-ngx/paperless-ngx:latest",
+    "nginx:latest",
+]
+
+
+def _make_pg_container(name, image, env=None, labels=None, databases=("app", "other")):
+    """A running container of ``image`` that answers psql like a PostgreSQL
+    server holding ``databases``."""
+    from app.services.discovery import PG_HAS_USER_TABLES_SQL, PG_LIST_DATABASES_SQL
+
+    # An image named by digest, or without a tag, has no tag of its own;
+    # discovery then reads the name the container was created with.
+    tagged = "@" not in image and ":" in image.rsplit("/", 1)[-1]
+    c = _make_container(
+        name, [image] if tagged else [], env=env or ["POSTGRES_USER=app", "POSTGRES_DB=app"], labels=labels
+    )
+    c.id = f"id-{name}"
+    c.attrs["Config"]["Image"] = image
+    c.attrs["NetworkSettings"] = {"Networks": {}, "Ports": {}}
+
+    def exec_run(cmd, **kwargs):
+        assert cmd[0] == "psql"
+        if cmd[-1] == PG_LIST_DATABASES_SQL:
+            return 0, ("".join(f"{name}\n" for name in (*databases, "postgres")).encode(), b"")
+        if cmd[-1] == PG_HAS_USER_TABLES_SQL:
+            return 0, (b"f\n", b"")
+        raise AssertionError(cmd)
+
+    c.exec_run.side_effect = exec_run
+    return c
+
+
+def _scan_with_shipped_profiles(mock_config, *containers):
+    from app.services.discovery import DiscoveryEngine
+
+    mock_config.profiles_dir = Path(__file__).resolve().parents[3] / "profiles"
+    assert (mock_config.profiles_dir / "postgres.yaml").is_file()
+    docker = MagicMock()
+    docker.containers.list.return_value = list(containers)
+    return {c.name: c for c in DiscoveryEngine(docker, mock_config)._scan_blocking()}
+
+
+class TestPostgresServerImages:
+    """A PostgreSQL server is found whatever its image is called."""
+
+    @pytest.mark.parametrize("image", _PG_SERVER_IMAGES)
+    def test_scan_finds_the_databases_of_a_postgres_server_image(self, mock_config, image):
+        server = _make_pg_container("db", image)
+
+        found = _scan_with_shipped_profiles(mock_config, server)
+
+        assert [(d.db_type, d.db_name, d.container_name) for d in found["db"].databases] == [
+            ("postgres", "app", "db"),
+            ("postgres", "other", "db"),
+        ]
+        assert found["db"].warnings == []
+
+    @pytest.mark.parametrize("image", _NOT_PG_SERVER_IMAGES)
+    def test_scan_runs_no_postgres_client_in_other_images(self, mock_config, image):
+        """An exporter, an admin tool or an app is not a server: nothing is
+        listed for it and psql is never started in it."""
+        other = _make_pg_container("tool", image)
+
+        found = _scan_with_shipped_profiles(mock_config, other)
+
+        assert [d for d in found["tool"].databases if d.db_type == "postgres"] == []
+        other.exec_run.assert_not_called()
+
+    @pytest.mark.parametrize("image", _PG_SERVER_IMAGES)
+    def test_detect_image_type_knows_postgres_server_images(self, image):
+        from app.services.discovery import DiscoveryEngine
+
+        assert DiscoveryEngine.__new__(DiscoveryEngine)._detect_image_type(image) == "postgres"
+
+    @pytest.mark.parametrize("image", _NOT_PG_SERVER_IMAGES)
+    def test_detect_image_type_leaves_other_images_alone(self, image):
+        from app.services.discovery import DiscoveryEngine
+
+        assert DiscoveryEngine.__new__(DiscoveryEngine)._detect_image_type(image) is None
+
+    def test_postgres_profile_container_is_the_server_itself(self, mock_config):
+        """The postgres profile matches any image whose name ends in "postgres".
+        A container it matches holds the databases; it must not be passed over
+        as an app whose database runs in another container."""
+        server = _make_pg_container("db", "registry.example/team/app-postgres:1.0")
+
+        found = _scan_with_shipped_profiles(mock_config, server)
+
+        assert found["db"].profile == "postgres"
+        assert [d.db_name for d in found["db"].databases] == ["app", "other"]
+
+    def test_postgres_server_that_depends_on_another_keeps_its_own_databases(self, mock_config):
+        """A second server in the same Compose project that waits for the first
+        (a replica, a reporting copy) is still a server: its own databases are
+        listed, not those of the server it depends on."""
+        first = _make_pg_container(
+            "stack-db-1",
+            "postgres:16",
+            labels={"com.docker.compose.project": "stack", "com.docker.compose.service": "db"},
+            databases=("app", "wiki"),
+        )
+        second = _make_pg_container(
+            "stack-reports-1",
+            "postgres:16",
+            env=["POSTGRES_USER=app", "POSTGRES_DB=reports", "DB_HOST=db"],
+            labels={
+                "com.docker.compose.project": "stack",
+                "com.docker.compose.service": "reports",
+                "com.docker.compose.depends_on": "db:service_healthy:false",
+            },
+            databases=("reports",),
+        )
+
+        found = _scan_with_shipped_profiles(mock_config, first, second)
+
+        assert [(d.db_name, d.container_name) for d in found["stack-db-1"].databases] == [
+            ("app", "stack-db-1"),
+            ("wiki", "stack-db-1"),
+        ]
+        assert [(d.db_name, d.container_name) for d in found["stack-reports-1"].databases] == [
+            ("reports", "stack-reports-1")
+        ]
+
+    @pytest.mark.parametrize("image", ["tensorchord/pgvecto-rs:pg14-v0.2.0", "pgvector/pgvector:pg16"])
+    def test_app_profile_finds_a_companion_with_an_extension_image(self, mock_config, image):
+        """Immich with its database in a pgvecto-rs container, as its Compose
+        file set it up for a long time."""
+        app = _make_container(
+            "immich_server",
+            ["ghcr.io/immich-app/immich-server:release"],
+            env=["DB_HOSTNAME=database", "DB_DATABASE_NAME=app", "DB_USERNAME=app"],
+            labels={"com.docker.compose.project": "immich", "com.docker.compose.service": "immich-server"},
+        )
+        app.id = "id-immich_server"
+        app.attrs["NetworkSettings"] = {"Networks": {}, "Ports": {}}
+        db = _make_pg_container(
+            "immich_postgres",
+            image,
+            labels={"com.docker.compose.project": "immich", "com.docker.compose.service": "database"},
+        )
+
+        found = _scan_with_shipped_profiles(mock_config, app, db)
+
+        assert [d.db_name for d in found["immich_postgres"].databases] == ["app", "other"]
+        assert {d.container_name for d in found["immich_server"].databases} == {"immich_postgres"}
+        app.exec_run.assert_not_called()
