@@ -20,6 +20,10 @@ When a version is tagged, its section here becomes the GitHub release notes
   passes the server's). The page used to offer a list of 12 zones, and the choice was saved and never used, so a
   zone that was not on the list, such as `America/Phoenix`, looked unsupported (#141). The settings API reports the
   zone as `server_timezone`.
+- Retention only thins this server's snapshots. Arkive ran `restic forget` without a host filter, so in a repository
+  that also holds snapshots of another machine, or of restic used by hand, those were cut down to Arkive's keep
+  settings as well, after every backup. Snapshots Arkive made under an earlier server name are now left alone too;
+  remove them with restic if you no longer want them.
 
 ## [0.7.1] - 2026-11-27
 
