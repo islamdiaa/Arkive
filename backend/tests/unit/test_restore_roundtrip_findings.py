@@ -299,6 +299,34 @@ class TestRestorePlanCommands:
         out = _run_plain_restore(full, tmp_path, bindir, {"MARIADB_ROOT_PASSWORD": "p a$s\"w'x"})
         assert out == ["arg:-uroot", "arg:-pp a$s\"w'x", "-- the dump"]
 
+    @pytest.mark.parametrize(
+        ("accepts", "expected"),
+        [
+            # The linuxserver image: root@localhost has no password, so the
+            # server refuses the one in the environment and takes none.
+            ("no password", ["arg:-uroot", "-- the dump"]),
+            # Nothing gets in: the password stays, so the error the user sees
+            # is about the password they set.
+            ("nothing", ["arg:-uroot", "arg:-ps3cret", "-- the dump"]),
+        ],
+    )
+    def test_mysql_command_leaves_out_a_password_the_server_refuses(self, tmp_path, accepts, expected):
+        """The two test logins print nothing and leave the dump on stdin for
+        the command that loads it."""
+        bindir = _stub_bin(tmp_path)
+        refuse = 'case "$a" in -p*) exit 1;; esac' if accepts == "no password" else "exit 1"
+        stub = bindir / "mariadb"
+        stub.write_text(
+            "#!/bin/sh\n"
+            # A test login (-e ...): refused or accepted, and stdin is not read.
+            'for a in "$@"; do if [ "$a" = "-e" ]; then for a in "$@"; do ' + refuse + "; done; exit 0; fi; done\n"
+            'for a in "$@"; do echo "arg:$a"; done\ncat\n'
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        _short, full = RestorePlanGenerator(SimpleNamespace())._get_restore_commands("mariadb", "appdb", "maria")
+        out = _run_plain_restore(full, tmp_path, bindir, {"MYSQL_ROOT_PASSWORD": "s3cret"})
+        assert out == expected
+
     def test_sqlite_restore_targets_the_real_file_and_drops_stale_wal(self, tmp_path):
         """The old plan copied to a guessed /mnt/user/appdata/<container>/data/
         path and left the old -wal file, which SQLite replays over the
