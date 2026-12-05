@@ -99,6 +99,9 @@ SKIP_DIRS = {
     "restores",
 }
 SKIP_FILES = {"Thumbs.db"}
+# Names in /mnt on Unraid that are not pools: the user-share views, and where
+# the Unassigned Devices plugin mounts disks and network shares.
+NOT_POOL_NAMES = {"user", "user0", "disks", "remotes", "addons", "rootshare"}
 # File names the bind-mount scan looks at; the SQLite header decides.
 SQLITE_SUFFIXES = (".sqlite3", ".sqlite", ".db")
 MAX_DEPTH = 3
@@ -154,12 +157,21 @@ class DiscoveryEngine:
         return None
 
     def _rewrite_path(self, host_path: str) -> str:
-        """Rewrite Unraid cache/disk paths to /mnt/user/ paths."""
+        """Rewrite Unraid pool and array-disk paths to /mnt/user/ paths."""
         if host_path.startswith("/mnt/cache/"):
             return host_path.replace("/mnt/cache/", "/mnt/user/", 1)
         match = re.match(r"^/mnt/disk\d+/(.+)$", host_path)
         if match:
             return f"/mnt/user/{match.group(1)}"
+        # A pool can have any name (/mnt/nvme/appdata/app), and Arkive sees its
+        # folders only as user shares. Other systems keep their own data under
+        # /mnt too, so the path changes only when Arkive cannot see it as it
+        # stands and the same folder exists under the user shares.
+        match = re.match(r"^/mnt/([^/]+)/(.+)$", host_path)
+        if match and match.group(1) not in NOT_POOL_NAMES and not os.path.exists(host_path):
+            candidate = os.path.join(str(self.config.user_shares_path), match.group(2))
+            if os.path.exists(candidate):
+                return candidate
         return host_path
 
     def _get_env_vars(self, container) -> dict[str, str]:
@@ -566,7 +578,7 @@ class DiscoveryEngine:
     ) -> list[DiscoveredDatabase]:
         """Detect databases based on profile definition."""
         dbs = []
-        missing_sqlite: list[str] = []
+        missing_sqlite: list[tuple[str, str | None]] = []
         for db_def in profile.get("databases", []):
             db_type = db_def.get("type", "")
 
@@ -590,7 +602,7 @@ class DiscoveryEngine:
                         )
                     )
                 else:
-                    missing_sqlite.append(container_path)
+                    missing_sqlite.append((container_path, host_path))
 
             elif db_type == "postgres":
                 # Check for companion container
@@ -711,14 +723,23 @@ class DiscoveryEngine:
                 logger.info(
                     "Profile %s: %s not found on host; found %d SQLite database(s) by scanning the mounts of %s",
                     profile["name"],
-                    ", ".join(missing_sqlite),
+                    ", ".join(container_path for container_path, _ in missing_sqlite),
                     len(scanned),
                     container.name,
                 )
                 dbs.extend(scanned)
             else:
-                for container_path in missing_sqlite:
-                    logger.warning("Profile %s: SQLite path %s not found on host", profile["name"], container_path)
+                # Name the host path as well: when Arkive cannot see a folder
+                # (a share that is not mapped into its container), that path
+                # is what the user has to compare with their mappings.
+                for container_path, host_path in missing_sqlite:
+                    where = f"looked for {host_path}" if host_path else "no mapped folder of the container holds it"
+                    logger.warning(
+                        "Profile %s: SQLite path %s not found on host (%s)",
+                        profile["name"],
+                        container_path,
+                        where,
+                    )
 
         return dbs
 

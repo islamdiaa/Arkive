@@ -9,6 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- SQLite databases are found when an app's folder is mapped by the path of a pool with a name other than `cache`,
+  such as `/mnt/nvme/appdata/vaultwarden`. Arkive translated only `/mnt/cache/...` and `/mnt/diskN/...` to the user
+  share it reads, so on a server with another pool name it listed none of those apps' SQLite databases and logged
+  `SQLite path ... not found on host` (#142). The share still has to be mapped into Arkive, as `/mnt/user/appdata`
+  is by the Unraid template.
+- The `not found on host` warning names the host path Arkive looked for.
+
 ## [0.7.1] - 2026-11-27
 
 Arkive 0.7.1 finds SQLite databases that earlier releases did not list, and its image is rebuilt on current Debian packages.
