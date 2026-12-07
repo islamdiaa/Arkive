@@ -853,6 +853,19 @@ At the time this handoff was updated (v0.7.2):
   order. The drill logs in with `SELECT 1` before it calls its MariaDB or
   MySQL server ready (`mariadb-admin ping` exits 0 for a refused login); a
   server it cannot log in to is `skipped`, never a failed restore (#151)
+- unreleased: every verdict on a SQLite copy comes from `services/sqlite_checks.py`
+  (the dumper, the weekly verification, the drill and through it the guided
+  restore). The image's SQLite is Debian 12's 3.40, older than what apps
+  bundle: audiobookshelf's triggers need 3.44, and 3.40 then refuses every
+  statement with `malformed database schema (...) - near "ORDER": syntax
+  error`, which Arkive reported as a failed integrity check and so never
+  backed that database up. Such a copy is checked again with
+  `PRAGMA writable_schema=ON`, which skips the entries SQLite cannot parse:
+  `ok` when only triggers or views were skipped, `unverifiable` (kept) when a
+  table or index was, `failed` for anything else. Do not add another
+  `integrity_check` call beside it, and test with schema text no SQLite
+  parses (`newer_schema_db` in `tests/unit/test_sqlite_checks.py`), because
+  CI's SQLite is newer than the image's
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still

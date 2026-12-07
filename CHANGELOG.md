@@ -9,6 +9,21 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- SQLite databases whose schema is written for a newer SQLite than Arkive's are backed up. Arkive checks every copy
+  with the SQLite in its image (3.40, from Debian 12), and that version refuses the whole database when a single
+  trigger, view or table uses later syntax. audiobookshelf 2.20.0 and later is the known case: its triggers use
+  `GROUP_CONCAT(... ORDER BY ...)`, which SQLite reads since 3.44. Every dump of its `absdatabase.sqlite` failed
+  with `SQLite integrity check failed on the copy: ... malformed database schema (...) - near "ORDER": syntax error`,
+  so the database was not backed up and each backup ended as `partial`. The copy was sound. Arkive now checks such
+  a copy without the entries it cannot parse. When those are triggers or views, the check still covers every page
+  of the file. When a table or an index is among them, the copy is kept and recorded as not verifiable, as a
+  database with an app-specific collation already was. Restore drills and guided restores accept these dumps in
+  the same way.
+- The weekly verification agrees with the backup about dumps that stock SQLite cannot check, such as a database
+  with an app-specific collation (Plex's library uses `icu_root`). The backup kept such a dump as not verifiable,
+  and the weekly verification then counted it as a failed database, which lowered the trust score.
+
 ## [0.7.2] - 2026-12-05
 
 Arkive 0.7.2 finds databases that earlier releases did not list or back up: the SQLite databases of apps mapped by a pool path on an Unraid server whose pool is not called `cache`, and PostgreSQL servers in images such as `pgvector/pgvector`, `tensorchord/pgvecto-rs` and `postgis/postgis`. It also stops retention from thinning the snapshots other machines keep in the same repository, and it can log in to a LinuxServer MariaDB whose root account has no password inside the container; the dumps or the restore drills of such a server failed with `Access denied`. The pool path and time zone fixes came from reports by @gmichaelr, the MariaDB fix from a report by @techanonymous.
