@@ -9,6 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-07
+
+Arkive 0.7.3 backs up SQLite databases whose schema is written for a newer SQLite than the one in the Arkive image. audiobookshelf 2.20.0 and later is the known case: its database was not backed up, and every backup ended as `partial`.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.1 and 0.7.2.
+- If you run audiobookshelf 2.20.0 or later, the first backup after the upgrade dumps its `absdatabase.sqlite`, and the backup no longer ends as `partial` because of it.
+- If you run Plex, or another app whose database needs a collation only the app has, the weekly verification no longer counts that dump as a failed database.
+
 ### Fixed
 - SQLite databases whose schema is written for a newer SQLite than Arkive's are backed up. Arkive checks every copy
   with the SQLite in its image (3.40, from Debian 12), and that version refuses the whole database when a single
@@ -23,6 +31,10 @@ When a version is tagged, its section here becomes the GitHub release notes
 - The weekly verification agrees with the backup about dumps that stock SQLite cannot check, such as a database
   with an app-specific collation (Plex's library uses `icu_root`). The backup kept such a dump as not verifiable,
   and the weekly verification then counted it as a failed database, which lowered the trust score.
+
+### Changed
+- Dependency updates. Backend: httpx 0.29.0, sse-starlette 3.7.1. Frontend: SvelteKit 3.4.1, Svelte 5.60.0,
+  tailwind-merge 3.7.3, Chart.js 4.6.2, Vite 8.4.1.
 
 ## [0.7.2] - 2026-12-05
 
@@ -315,7 +327,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/islamdiaa/Arkive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/islamdiaa/Arkive/compare/v0.6.0...v0.7.0
