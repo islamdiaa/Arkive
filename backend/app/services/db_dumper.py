@@ -47,6 +47,7 @@ from docker.utils.socket import STDERR, frames_iter
 from app import __version__
 from app.core.config import ArkiveConfig
 from app.models.discovery import DiscoveredDatabase
+from app.services import sqlite_checks
 from app.services.mysql_accounts import (
     ACCOUNTS_DB_NAME,
     ACCOUNTS_HEADER,
@@ -94,16 +95,6 @@ DUMP_MANIFEST_VERSION = 1
 # db_name / file label of the per-cluster Postgres roles dump.
 GLOBALS_DB_NAME = "globals"
 _MANIFEST_INTEGRITY = {"ok", "failed", "skipped", "unverifiable"}
-
-# SQLite integrity-check errors that mean "this stock sqlite3 binary can't
-# evaluate the schema" (app-specific collations/extensions such as Plex's
-# icu_root), not that the database is corrupt.
-_SQLITE_UNVERIFIABLE_MARKERS = (
-    "no such collation sequence",
-    "no such module",
-    "no such function",
-    "no such tokenizer",
-)
 
 # Files in the dump directory that are not per-database dumps and are managed
 # elsewhere (flash backup retention, Arkive self-backup, the dump manifest).
@@ -1504,9 +1495,11 @@ class DBDumper:
         """Dump SQLite using HOST sqlite3 binary on bind-mounted path.
 
         The copy is made into a ``.partial`` file and renamed into place only
-        when it passed ``PRAGMA integrity_check`` (or the check could not run
-        because of an app-specific collation/extension). A corrupt copy is a
-        failed dump, so the previous good dump is kept.
+        when it passed ``PRAGMA integrity_check``, or when the check could not
+        run for a reason that is not damage: an app-specific collation or
+        extension, or a schema written for a newer SQLite than this image has
+        (``sqlite_checks``). A corrupt copy is a failed dump, so the previous
+        good dump is kept.
         """
         dump_path = self._dump_path(db, self._timestamp(), ".sqlite3")
 
@@ -1547,24 +1540,36 @@ class DBDumper:
             # .backup preserves the source's WAL journal mode; switch the copy to a
             # rollback journal so it is a single self-contained file and opening it
             # (integrity check, restore) doesn't leave -wal/-shm sidecars behind.
-            await run_command(["sqlite3", partial, "PRAGMA journal_mode=DELETE;"])
+            journal = await run_command(["sqlite3", partial, "PRAGMA journal_mode=DELETE;"])
+            if sqlite_checks.unparsed_schema_object(f"{journal.stdout}\n{journal.stderr}"):
+                # The schema is written for a newer SQLite, and this one runs
+                # no pragma until it may skip the entries it cannot parse.
+                await run_command(sqlite_checks.tolerant_command(partial, "PRAGMA journal_mode=DELETE;"))
 
             # Integrity check
             integrity_detail = None
-            check_result = await run_command(["sqlite3", partial, "PRAGMA integrity_check"])
-            check_output = f"{check_result.stdout}\n{check_result.stderr}".lower()
-            if any(marker in check_output for marker in _SQLITE_UNVERIFIABLE_MARKERS):
-                # App-specific collation/extension (e.g. Plex icu_root) — the
-                # stock sqlite3 binary cannot evaluate it, which is not corruption.
-                integrity = "skipped"
-                integrity_detail = "unverifiable"
-            elif check_result.returncode == 0 and check_result.stdout.strip().lower() == "ok":
-                integrity = "ok"
-            else:
-                detail = (check_result.stdout or check_result.stderr or "").strip()[:300]
+            check = await sqlite_checks.check_copy(partial, run_command)
+            if check.status == "failed":
+                detail = check.detail[:300]
                 logger.warning("SQLite integrity check failed for %s/%s: %s", db.container_name, db.db_name, detail)
                 return failed(
                     f"SQLite integrity check failed on the copy: {detail or 'no output'}", "failed", dump_path
+                )
+            if check.status == "unverifiable":
+                # An app-specific collation/extension (Plex icu_root), or a
+                # table written for a newer SQLite: this sqlite3 binary cannot
+                # check the copy, which is not corruption.
+                integrity = "skipped"
+                integrity_detail = "unverifiable"
+            else:
+                integrity = "ok"
+            if check.skipped_schema:
+                logger.info(
+                    "SQLite %s/%s: schema entry %r needs a newer SQLite than this image has; integrity %s without it",
+                    db.container_name,
+                    db.db_name,
+                    check.skipped_schema,
+                    "checked" if integrity == "ok" else "could not be checked",
                 )
 
             size = os.path.getsize(partial) if os.path.exists(partial) else 0

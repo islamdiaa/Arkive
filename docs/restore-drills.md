@@ -22,7 +22,7 @@ To run a drill now, click **Run drill now** in the Restore Drills panel on the d
 3. **Picks the databases.** It reads `arkive-dumps-manifest.json` from the snapshot to learn which dump belongs to which container and database (for older snapshots without a manifest, it works this out from the file names and the discovery records). It then chooses up to *Databases per drill* dumps: first the databases whose last drill failed, then ones never drilled, then the least recently drilled. When the snapshot has a testable PostgreSQL or MariaDB/MySQL dump, at least one is included, and with two or more slots, at least one SQLite database as well.
 4. **Restores each dump** from the snapshot into a scratch folder, `/config/restores/drill-<id>`.
 5. **Tests it:**
-    - **SQLite**: the restored file is opened read-only and must pass `PRAGMA integrity_check` and contain tables.
+    - **SQLite**: the restored file is opened read-only and must pass `PRAGMA integrity_check` and contain tables. A database that Arkive's SQLite cannot check passes with a note that says why: it needs a collation or extension only the app has (Plex's library), or its schema is written for a newer SQLite than the one in the Arkive image (audiobookshelf).
     - **PostgreSQL, MariaDB, MySQL**: the dump must end with its tool's completion trailer. Arkive then starts a throwaway container from the source container's own image (or the image recorded when the database was discovered, if the container is gone), with no network, 2 CPUs and 2 GB of memory. It loads the dump with `psql` or the `mysql`/`mariadb` client, counts the restored tables, and compares the count with the `CREATE TABLE` statements in the dump.
 6. **Cleans up.** The throwaway containers and the scratch folder are removed.
 

@@ -42,6 +42,7 @@ import aiosqlite
 from app.core.activity import log_activity
 from app.core.config import ArkiveConfig
 from app.core.security import decrypt_config
+from app.services import sqlite_checks
 from app.services.backup_engine import ResticError
 from app.services.db_dumper import dump_prefix, mysql_login_refused
 from app.services.lock_manager import BackupLockManager
@@ -80,12 +81,6 @@ PG_DUMP_TRAILER = b"PostgreSQL database dump complete"
 PG_DUMPALL_TRAILER = b"PostgreSQL database cluster dump complete"
 MYSQL_DUMP_TRAILER = b"-- Dump completed"
 
-_SQLITE_UNVERIFIABLE_MARKERS = (
-    "no such collation sequence",
-    "no such module",
-    "no such function",
-    "no such tokenizer",
-)
 _SQLITE_EXTENSIONS = (".sqlite3", ".sqlite", ".db")
 # Dump *file* names are sanitised by the dumper (safe_name); restic --include
 # treats them as patterns, so anything else is refused.
@@ -706,32 +701,47 @@ def verify_sqlite_file(path: Path) -> tuple[str, str]:
         conn = sqlite3.connect(uri, uri=True, timeout=5)
     except sqlite3.Error as exc:
         return "failed", f"cannot open restored SQLite file: {exc}"
+    count_tables = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
     try:
+        # Set when the schema is written for a newer SQLite than this one
+        # (sqlite_checks): the file is then checked without those entries.
+        skipped_schema = None
         try:
-            tables = conn.execute(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchone()[0]
+            tables = conn.execute(count_tables).fetchone()[0]
         except sqlite3.DatabaseError as exc:
-            return "failed", f"not a valid SQLite database: {exc}"
+            skipped_schema = sqlite_checks.unparsed_schema_object(str(exc))
+            if not skipped_schema:
+                return "failed", f"not a valid SQLite database: {exc}"
+            newer = f"schema needs a newer SQLite: {exc}"
+            try:
+                conn.execute(sqlite_checks.WRITABLE_SCHEMA)
+                tables = conn.execute(count_tables).fetchone()[0]
+            except sqlite3.DatabaseError as retry_exc:
+                return "failed", f"not a valid SQLite database: {retry_exc}"
         unverifiable = None
         try:
             rows = [str(r[0]) for r in conn.execute("PRAGMA integrity_check").fetchall()]
         except sqlite3.Error as exc:
             message = str(exc)
-            if not any(m in message.lower() for m in _SQLITE_UNVERIFIABLE_MARKERS):
+            if not sqlite_checks.is_unverifiable(message):
                 return "failed", f"integrity_check error: {message}"
-            unverifiable, rows = message, []
+            unverifiable, rows = f"app-specific collation/extension: {message}", []
         if rows and rows != ["ok"]:
             text = "; ".join(rows[:5])
-            if not any(m in text.lower() for m in _SQLITE_UNVERIFIABLE_MARKERS):
+            if sqlite_checks.is_unverifiable(text):
+                unverifiable = f"app-specific collation/extension: {text}"
+            elif skipped_schema and sqlite_checks.only_unused_pages(line for row in rows for line in row.splitlines()):
+                unverifiable = newer
+            else:
                 return "failed", f"integrity_check reported: {text[:500]}"
-            unverifiable = text
         if tables == 0:
             return "failed", "no tables found in a non-empty database file"
         if unverifiable:
+            return "passed", f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
+        if skipped_schema:
             return "passed", (
-                f"{tables} tables; integrity not verifiable with stock SQLite "
-                f"(app-specific collation/extension: {unverifiable[:200]})"
+                f"integrity_check ok; {tables} tables; checked without schema entry "
+                f"{skipped_schema!r}, which needs a newer SQLite than Arkive's"
             )
         return "passed", f"integrity_check ok; {tables} tables"
     finally:

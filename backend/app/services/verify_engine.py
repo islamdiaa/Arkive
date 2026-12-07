@@ -26,6 +26,7 @@ import aiosqlite
 
 from app.core.config import ArkiveConfig
 from app.core.security import decrypt_config
+from app.services import sqlite_checks
 from app.services.db_dumper import (
     MYSQL_DUMP_TRAILER,
     PG_DUMP_TRAILER,
@@ -527,21 +528,28 @@ class VerifyEngine:
         }
 
     async def _check_sqlite_dump(self, fpath: str) -> dict:
-        """Validate a SQLite dump file using PRAGMA integrity_check."""
+        """Validate a SQLite dump file using PRAGMA integrity_check.
+
+        Judged like the dumper judged it (``sqlite_checks``): a dump this
+        SQLite cannot check, because it needs the app's collation or a newer
+        SQLite, was accepted when it was made and is not a failure here.
+        """
         try:
-            result = await run_command(
-                ["sqlite3", fpath, "PRAGMA integrity_check;"],
-                timeout=60,
-            )
             # integrity_check prints exactly "ok" for a healthy DB; error rows can
             # contain "ok" as a substring (e.g. index "idx_bookmarks").
-            ok = result.returncode == 0 and result.stdout.strip().lower() == "ok"
+            check = await sqlite_checks.check_copy(fpath, run_command, timeout=60)
+            if check.status == "ok":
+                output = "ok"
+            elif check.status == "unverifiable":
+                output = f"not verifiable with Arkive's SQLite: {check.detail}"
+            else:
+                output = check.detail
             return {
                 "file": os.path.basename(fpath),
                 "type": "sqlite",
-                "status": "success" if ok else "failed",
-                "output": result.stdout[:200] if result.stdout else "",
-                "error": result.stderr[:200] if not ok and result.stderr else None,
+                "status": "failed" if check.status == "failed" else "success",
+                "output": output[:200],
+                "error": check.detail[:200] if check.status == "failed" and check.detail else None,
             }
         except Exception as e:
             return {
