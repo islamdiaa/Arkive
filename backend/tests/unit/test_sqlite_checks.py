@@ -21,6 +21,13 @@ from app.utils.subprocess_runner import CommandResult
 CLI_SCHEMA_ERROR = (
     'Error: in prepare, malformed database schema (update_names_on_insert) - near "ORDER": syntax error (11)'
 )
+# The same refusal as the shell of SQLite 3.53 words it.
+NEWER_CLI_SCHEMA_ERROR = (
+    "Parse error in 2nd command line argument: "
+    'malformed database schema (update_names_on_insert) - near "ORDER": syntax error (11)'
+)
+# What ".dbconfig writable_schema on" prints before the statement's own output.
+ECHO = "    writable_schema on\n"
 
 
 def newer_schema_db(path: Path, entry: str = "trigger") -> Path:
@@ -63,6 +70,7 @@ class TestMessages:
         "text",
         [
             CLI_SCHEMA_ERROR,
+            NEWER_CLI_SCHEMA_ERROR,
             'malformed database schema (update_names_on_insert) - near "ORDER": syntax error',
             'malformed database schema (u) - unrecognized token: "1_000_000"',
             "malformed database schema (t) - unknown table option: FUTURE",
@@ -95,13 +103,32 @@ class TestMessages:
         assert not sqlite_checks.only_unused_pages([])
         assert not sqlite_checks.only_unused_pages(["*** in database main ***"])
 
+    def test_shell_command_sets_the_flag_with_a_dot_command(self):
+        # Not the pragma: the shell is in defensive mode since SQLite 3.42 and ignores it.
+        assert sqlite_checks.tolerant_command("/x.db", "PRAGMA integrity_check;", readonly=True) == [
+            "sqlite3",
+            "-readonly",
+            "/x.db",
+            ".dbconfig writable_schema on",
+            "PRAGMA integrity_check;",
+        ]
+        assert sqlite_checks.tolerant_command("/x.db", "PRAGMA journal_mode=DELETE;")[:2] == ["sqlite3", "/x.db"]
+
+    def test_shell_output_drops_the_dot_command_line(self):
+        assert sqlite_checks.shell_output(ECHO + "ok\n") == "ok"
+        assert sqlite_checks.shell_output(ECHO + "*** in database main ***\nPage 3: never used\n") == (
+            "*** in database main ***\nPage 3: never used"
+        )
+        assert sqlite_checks.shell_output("ok\n") == "ok"
+        assert sqlite_checks.shell_output(None) == ""
+
 
 def _runner(first: CommandResult, retry: CommandResult | None = None):
     calls = []
 
     async def run(cmd, **kwargs):
         calls.append(cmd)
-        return retry if sqlite_checks.WRITABLE_SCHEMA in cmd[-1] else first
+        return retry if sqlite_checks.SHELL_WRITABLE_SCHEMA in cmd else first
 
     return run, calls
 
@@ -123,15 +150,23 @@ class TestCheckCopy:
 
     @pytest.mark.asyncio
     async def test_newer_trigger_is_checked_without_it(self):
-        run, calls = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), CommandResult(0, "ok\n", "", 0.1, ""))
+        retry = CommandResult(0, ECHO + "ok\n", "", 0.1, "")
+        run, calls = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), retry)
         check = await sqlite_checks.check_copy("/x.db", run)
         assert check.status == "ok"
         assert check.skipped_schema == "update_names_on_insert"
-        assert calls[1][:3] == ["sqlite3", "-readonly", "/x.db"]
+        assert calls[1] == sqlite_checks.tolerant_command("/x.db", "PRAGMA integrity_check;", readonly=True)
+
+    @pytest.mark.asyncio
+    async def test_newer_shell_wording_is_recognised(self):
+        retry = CommandResult(0, ECHO + "ok\n", "", 0.1, "")
+        run, calls = _runner(CommandResult(1, "", NEWER_CLI_SCHEMA_ERROR, 0.1, ""), retry)
+        check = await sqlite_checks.check_copy("/x.db", run)
+        assert check.status == "ok" and len(calls) == 2
 
     @pytest.mark.asyncio
     async def test_newer_table_is_unverifiable(self):
-        retry = CommandResult(0, "*** in database main ***\nPage 3 is never used\n", "", 0.1, "")
+        retry = CommandResult(0, ECHO + "*** in database main ***\nPage 3 is never used\n", "", 0.1, "")
         run, _ = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), retry)
         check = await sqlite_checks.check_copy("/x.db", run)
         assert check.status == "unverifiable"
@@ -141,7 +176,7 @@ class TestCheckCopy:
     async def test_newer_schema_with_damage_fails(self):
         retry = CommandResult(
             0,
-            "*** in database main ***\nOn tree page 3 cell 1: Offset 65535 out of range 4061..4092\n",
+            ECHO + "*** in database main ***\nOn tree page 3 cell 1: Offset 65535 out of range 4061..4092\n",
             "Error: stepping, database disk image is malformed (11)",
             0.1,
             "",
@@ -149,7 +184,7 @@ class TestCheckCopy:
         run, _ = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), retry)
         check = await sqlite_checks.check_copy("/x.db", run)
         assert check.status == "failed"
-        assert "Offset 65535" in check.detail
+        assert "Offset 65535" in check.detail and "writable_schema" not in check.detail
 
 
 class TestDrillCheck:
@@ -201,16 +236,16 @@ def _fake_sqlite3(journal_calls: list, retry_stdout: str):
             with open(sql.split(" ", 1)[1].strip("'"), "wb") as f:
                 f.write(b"SQLite format 3\x00" + b"\x00" * 100)
             return CommandResult(0, "", "", 0.1, "")
-        tolerant = sqlite_checks.WRITABLE_SCHEMA in sql
+        tolerant = sqlite_checks.SHELL_WRITABLE_SCHEMA in cmd
         if "journal_mode" in sql:
-            journal_calls.append(sql)
+            journal_calls.append(cmd)
             return (
-                CommandResult(0, "delete\n", "", 0.1, "")
+                CommandResult(0, ECHO + "delete\n", "", 0.1, "")
                 if tolerant
                 else CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, "")
             )
         if tolerant:
-            return CommandResult(0, retry_stdout, "", 0.1, "")
+            return CommandResult(0, ECHO + retry_stdout, "", 0.1, "")
         return CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, "")
 
     return fake_run
@@ -233,7 +268,8 @@ class TestDumper:
         assert result.integrity_check == "ok"
         assert Path(result.dump_path).exists()
         # The journal mode switch is repeated in the mode that can run it.
-        assert len(journal_calls) == 2 and sqlite_checks.WRITABLE_SCHEMA in journal_calls[1]
+        assert len(journal_calls) == 2
+        assert journal_calls[1] == sqlite_checks.tolerant_command(journal_calls[0][1], "PRAGMA journal_mode=DELETE;")
 
     @pytest.mark.asyncio
     async def test_newer_table_is_kept_as_unverifiable(self, tmp_path):
@@ -277,7 +313,8 @@ class TestWeeklyVerification:
     @pytest.mark.asyncio
     async def test_newer_trigger_is_not_a_failed_dump(self, tmp_path):
         engine = VerifyEngine(ArkiveConfig(config_dir=tmp_path))
-        run, calls = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), CommandResult(0, "ok\n", "", 0.1, ""))
+        retry = CommandResult(0, ECHO + "ok\n", "", 0.1, "")
+        run, calls = _runner(CommandResult(11, "", CLI_SCHEMA_ERROR, 0.1, ""), retry)
         with patch("app.services.verify_engine.run_command", side_effect=run):
             check = await engine._check_sqlite_dump("/abs.sqlite3")
         assert check["status"] == "success" and check["output"] == "ok"

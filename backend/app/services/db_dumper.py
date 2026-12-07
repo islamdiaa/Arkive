@@ -1544,7 +1544,7 @@ class DBDumper:
             if sqlite_checks.unparsed_schema_object(f"{journal.stdout}\n{journal.stderr}"):
                 # The schema is written for a newer SQLite, and this one runs
                 # no pragma until it may skip the entries it cannot parse.
-                await run_command(["sqlite3", partial, f"{sqlite_checks.WRITABLE_SCHEMA} PRAGMA journal_mode=DELETE;"])
+                await run_command(sqlite_checks.tolerant_command(partial, "PRAGMA journal_mode=DELETE;"))
 
             # Integrity check
             integrity_detail = None
