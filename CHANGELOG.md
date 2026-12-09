@@ -9,6 +9,13 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Security
+- restic and rclone are built with Go 1.26.12 (was 1.26.11), which has security fixes in `net/http`, `mime` and `mime/multipart`. Both tools use `net/http` to reach cloud storage.
+- The image has Debian's util-linux 2.38.1-5+deb12u4 and glibc 2.36-9+deb12u15, which fix CVE-2026-53613 and CVE-2026-136270. Trivy reports both as HIGH on 0.7.3. Both are local privilege escalations: they need someone who can already run programs inside the container. The update clears the findings.
+
+### Changed
+- Updated dependencies: FastAPI 0.165.1, uvicorn 0.55.0, pydantic-settings 2.16.4 and cryptography 51.0.1 in the backend; SvelteKit 3.5.0, Svelte 5.60.2 and vite-plugin-svelte 7.3.3 in the web interface.
+
 ## [0.7.3] - 2026-12-07
 
 Arkive 0.7.3 backs up SQLite databases whose schema is written for a newer SQLite than the one in the Arkive image. audiobookshelf 2.20.0 and later is the known case: its database was not backed up, and every backup ended as `partial`.
