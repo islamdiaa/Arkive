@@ -11,6 +11,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ### Security
 - restic and rclone are built with Go 1.26.12 (was 1.26.11), which has security fixes in `net/http`, `mime` and `mime/multipart`. Both tools use `net/http` to reach cloud storage.
+- rclone 1.76.1 (was 1.76.0), a security release. Arkive uses rclone to test connections, to read storage usage and as restic's transport to cloud and SFTP targets. Among the fixes that apply to that use are an update of the SFTP library (`github.com/pkg/sftp` 1.13.13) and one for secrets appearing in the debug log. Most of the rest are in rclone's remote control and serve commands, which Arkive does not expose.
 - The image has Debian's util-linux 2.38.1-5+deb12u4 and glibc 2.36-9+deb12u15, which fix CVE-2026-53613 and CVE-2026-136270. Trivy reports both as HIGH on 0.7.3. Both are local privilege escalations: they need someone who can already run programs inside the container. The update clears the findings.
 
 ### Changed
