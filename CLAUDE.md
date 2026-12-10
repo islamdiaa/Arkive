@@ -606,7 +606,7 @@ Rules that follow from this:
   machine fast enough to finish before the first health check, and with an
   "old" release that is not 0.2.4 (event names are validated since 0.4.0, the
   flash archive is `.tar`, the schema may already be current).
-- restic 0.20.0 and rclone 1.76.0 need no dependency overrides in the
+- restic 0.20.0 and rclone 1.76.1 need no dependency overrides in the
   Dockerfile; the comment there says how to add one when a scan asks for it.
 
 Rules that follow from this:

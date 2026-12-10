@@ -28,12 +28,12 @@ RUN npm run build
 # with `go get <module>@<fixed version> && go mod tidy` before the build, and
 # drop the bump when a restic or rclone release includes it. Neither needs one
 # at the moment.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS tools-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS tools-builder
 ARG TARGETARCH
 ARG RESTIC_VERSION=0.20.0
 ARG RESTIC_COMMIT=9c88ff768f10c192dc6a87619a65a16374080e33
-ARG RCLONE_VERSION=1.76.0
-ARG RCLONE_COMMIT=e982ff36668f5130d94b4f70409babb3d964df42
+ARG RCLONE_VERSION=1.76.1
+ARG RCLONE_COMMIT=90b51bb9bccc1df9ab0edb9524b30345315ab00b
 ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOFLAGS=-trimpath
 WORKDIR /src
 RUN git clone --depth 1 --branch "v${RESTIC_VERSION}" https://github.com/restic/restic.git && \
