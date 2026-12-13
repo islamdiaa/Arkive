@@ -9,6 +9,12 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-13
+
+Arkive 0.7.4 updates the tools and system packages in the image. restic and rclone are built with Go 1.26.12, rclone moves to 1.76.1, and Debian's fixes for two security findings in util-linux and glibc are included. Arkive's own code changes only through dependency updates.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.2 and 0.7.3.
+
 ### Security
 - restic and rclone are built with Go 1.26.12 (was 1.26.11), which has security fixes in `net/http`, `mime` and `mime/multipart`. Both tools use `net/http` to reach cloud storage.
 - rclone 1.76.1 (was 1.76.0), a security release. Arkive uses rclone to test connections, to read storage usage and as restic's transport to cloud and SFTP targets. Among the fixes that apply to that use are an update of the SFTP library (`github.com/pkg/sftp` 1.13.13) and one for secrets appearing in the debug log. Most of the rest are in rclone's remote control and serve commands, which Arkive does not expose.
@@ -335,7 +341,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/islamdiaa/Arkive/compare/v0.7.0...v0.7.1
