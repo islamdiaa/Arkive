@@ -1,6 +1,6 @@
 # Web framework
-fastapi==0.165.1
-uvicorn[standard]==0.55.0
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
 python-multipart==0.0.34
 sse-starlette==3.7.1
 
@@ -15,7 +15,7 @@ apscheduler==3.11.3
 croniter==7.0.0
 
 # Notifications (90+ services)
-apprise==2.3.0
+apprise==2.4.0
 
 # HTTP client
 httpx==0.29.0
