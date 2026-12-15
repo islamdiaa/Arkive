@@ -34,8 +34,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The version is the one pinned in backend/requirements-dev.txt, so a
+      # Dependabot bump of that file is also what this job lints with.
       - name: Install ruff
-        run: pip install ruff==0.17.4
+        run: |
+          pin="$(grep -E '^ruff==[0-9.]+$' backend/requirements-dev.txt)"
+          pip install "$pin"
 
       # Rules are configured in backend/pyproject.toml.
       - name: Run ruff check
