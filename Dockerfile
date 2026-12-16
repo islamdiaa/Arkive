@@ -26,8 +26,8 @@ RUN npm run build
 # release workflow's Trivy scan fails on fixable HIGH/CRITICAL findings. When
 # a scan finds an advisory in a module a release pins, bump that module here
 # with `go get <module>@<fixed version> && go mod tidy` before the build, and
-# drop the bump when a restic or rclone release includes it. Neither needs one
-# at the moment.
+# drop the bump when a restic or rclone release includes it. Both carry one
+# now: golang.org/x/net 0.64.0 for CVE-2026-97044 and CVE-2026-97047.
 FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS tools-builder
 ARG TARGETARCH
 ARG RESTIC_VERSION=0.20.0
@@ -38,10 +38,14 @@ ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOFLAGS=-trimpath
 WORKDIR /src
 RUN git clone --depth 1 --branch "v${RESTIC_VERSION}" https://github.com/restic/restic.git && \
     cd restic && test "$(git rev-parse HEAD)" = "${RESTIC_COMMIT}" && \
+    go get golang.org/x/net@v0.64.0 && \
+    go mod tidy && \
     GOARCH="${TARGETARCH}" go build -tags disable_grpc_modules \
       -ldflags "-s -w -X main.version=${RESTIC_VERSION}" -o /out/restic ./cmd/restic
 RUN git clone --depth 1 --branch "v${RCLONE_VERSION}" https://github.com/rclone/rclone.git && \
     cd rclone && test "$(git rev-parse HEAD)" = "${RCLONE_COMMIT}" && \
+    go get golang.org/x/net@v0.64.0 && \
+    go mod tidy && \
     GOARCH="${TARGETARCH}" go build -tags noselfupdate \
       -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=v${RCLONE_VERSION}" -o /out/rclone .
 

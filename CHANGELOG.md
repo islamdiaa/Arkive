@@ -9,6 +9,11 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Security
+- restic 0.20.0 and rclone 1.76.1 are rebuilt with `golang.org/x/net` 0.64.0, which fixes CVE-2026-97044 and CVE-2026-97047. Trivy reports both as HIGH on 0.7.4. The first is high CPU use while converting a very long, invalid hostname. The second is slow handling of a very large number of HTTP trailers in the HTTP/2 server code, which runs inside Arkive only where rclone serves restic over a local pipe.
+- The rebuild also moves `golang.org/x/crypto` in both tools from 0.58.0 to 0.60.0, because the new `golang.org/x/net` requires it. Its SSH code no longer supports DSA keys. An SFTP target stops connecting if its server offers only a DSA host key or if its key file is a DSA key. OpenSSH removed DSA in version 10.0.
+- The image has Debian's shadow 1:4.13.1+dfsg1-0+deb12u1 (the `login` and `passwd` packages), which fixes CVE-2026-150246. Trivy reports it as HIGH on 0.7.4. It needs a privileged process that passes text chosen by an attacker to `usermod`, and nothing in the image does that. The update clears the finding.
+
 ## [0.7.4] - 2026-12-13
 
 Arkive 0.7.4 updates the tools and system packages in the image. restic and rclone are built with Go 1.26.12, rclone moves to 1.76.1, and Debian's fixes for two security findings in util-linux and glibc are included. Arkive's own code changes only through dependency updates.
