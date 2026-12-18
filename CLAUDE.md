@@ -606,8 +606,10 @@ Rules that follow from this:
   machine fast enough to finish before the first health check, and with an
   "old" release that is not 0.2.4 (event names are validated since 0.4.0, the
   flash archive is `.tar`, the schema may already be current).
-- restic 0.20.0 and rclone 1.76.1 need no dependency overrides in the
-  Dockerfile; the comment there says how to add one when a scan asks for it.
+- restic 0.20.0 and rclone 1.76.1 are built with one dependency override in
+  the Dockerfile (`golang.org/x/net` 0.64.0, for CVE-2026-97044 and
+  CVE-2026-97047); the comment there says how to add one when a scan asks
+  for it and when to drop it.
 
 Rules that follow from this:
 - a limit that stops a backup is a setting with a safe default, and its error
