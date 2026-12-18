@@ -33,6 +33,15 @@ updates:
       npm-minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # SvelteKit 3.5 and svelte-check 4.8 accept TypeScript 7.1 as a peer,
+      # but svelte-check calls that support experimental: with 7.1.2,
+      # `npm run check` fails unless tsconfig.json names a content mapper
+      # and @sveltejs/ts-content-mapper (0.2.1) is installed. Tried in #166.
+      # Remove this once svelte-check's TypeScript 7 support is no longer
+      # experimental.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
