@@ -40,7 +40,7 @@ The server validates the target when you complete setup. If it rejects the confi
 
 ## Step 4: Backup schedule
 
-The wizard creates three jobs. Each schedule is a cron expression, edited with a picker that shows the upcoming run times. Times are in the container's time zone (`TZ`).
+The wizard creates three jobs. Each schedule is a cron expression, edited with a picker that shows the upcoming run times. Times are in the container's time zone (`TZ`). A schedule has five fields. The picker refuses what the scheduler cannot run, such as `L`, `#` and a range that wraps (`23-3`). A schedule that sets both day-of-month and day-of-week runs only on days that match both, so `0 3 1-7 * 0` is the first Sunday of the month.
 
 | Job | Type | Default schedule | What it refreshes before uploading |
 |-----|------|------------------|------------------------------------|

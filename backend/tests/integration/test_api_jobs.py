@@ -123,6 +123,21 @@ async def test_create_job_rejects_invalid_cron(jobs_authed_client):
     assert "cron" in resp.json().get("detail", resp.json().get("message", "")).lower()
 
 
+@pytest.mark.parametrize("schedule", ["0 3 L * *", "0 7 * * 5#3", "0 23-3 * * *", "0 0 30 2 *"])
+async def test_create_job_rejects_a_schedule_the_scheduler_cannot_run(jobs_authed_client, schedule):
+    """croniter accepts these; the scheduler does not, and the job would never run."""
+    client, api_key = jobs_authed_client
+    resp = await client.post(
+        "/api/jobs",
+        json={"name": "Never Runs", "type": "full", "schedule": schedule},
+        headers=auth_headers(api_key),
+    )
+    assert resp.status_code == 422
+    assert "unsupported cron expression" in json.dumps(resp.json()).lower()
+    listed = await client.get("/api/jobs", headers=auth_headers(api_key))
+    assert "Never Runs" not in [job["name"] for job in listed.json()["items"]]
+
+
 async def test_create_job_rejects_cron_with_wrong_field_count(jobs_authed_client):
     client, api_key = jobs_authed_client
     resp = await client.post(

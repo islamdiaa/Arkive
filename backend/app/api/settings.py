@@ -24,6 +24,7 @@ from app.core.security import decrypt_config, decrypt_value, encrypt_config, enc
 from app.services.freshness import ping_heartbeat
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
+from app.utils.cron import next_fire_times, schedule_problem
 
 logger = logging.getLogger("arkive.api.settings")
 router = APIRouter(prefix="/settings", tags=["settings"], dependencies=[Depends(require_auth)])
@@ -141,7 +142,7 @@ def _validate_setting_value(key: str, value) -> str:
             raise HTTPException(status_code=422, detail="heartbeat_url must be an http(s) URL or empty")
     if key == "restore_drill_schedule":
         text = text.strip()
-        if len(text.split()) != 5 or not croniter.is_valid(text):
+        if len(text.split()) != 5 or not croniter.is_valid(text) or schedule_problem(text):
             raise HTTPException(status_code=422, detail=f"Invalid cron expression for '{key}': '{text}'")
     if key == "bandwidth_limit" and text and not _BANDWIDTH_RE.match(text):
         raise HTTPException(
@@ -549,25 +550,21 @@ async def cron_preview(
             detail="Missing required query parameter 'expr' (cron expression).",
         )
 
-    if not croniter.is_valid(cron_expr):
+    cron_expr = cron_expr.strip()
+    if len(cron_expr.split()) != 5 or not croniter.is_valid(cron_expr):
         raise HTTPException(
             status_code=400,
             detail=f"Invalid cron expression: '{cron_expr}'. Expected 5-field format.",
         )
+    problem = schedule_problem(cron_expr)
+    if problem:
+        raise HTTPException(status_code=400, detail=f"Unsupported cron expression: {problem}")
 
-    try:
-        now = datetime.now(UTC)
-        cron_iter = croniter(cron_expr, now)
-        next_runs = []
-        for _ in range(3):
-            next_time = cron_iter.get_next(datetime)
-            if next_time.tzinfo is None:
-                next_time = next_time.replace(tzinfo=UTC)
-            next_runs.append(next_time.strftime("%Y-%m-%dT%H:%M:%SZ"))
-
-        return {"cron": cron_expr, "next_runs": next_runs, "count": len(next_runs)}
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(status_code=400, detail=f"Error parsing cron expression: {exc}")
+    # The times come from the scheduler's own trigger, so they are the times
+    # the job runs: in the container's time zone, and only on days that match
+    # both day fields when both are set.
+    next_runs = [fire.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") for fire in next_fire_times(cron_expr, count=3)]
+    return {"cron": cron_expr, "next_runs": next_runs, "count": len(next_runs)}
 
 
 # ---------------------------------------------------------------------------
@@ -974,7 +971,7 @@ async def import_config(
             if jtype not in _VALID_JOB_TYPES:
                 warnings.append(f"Skipped job '{name}': unsupported type '{jtype}'")
                 continue
-            if len(schedule.split()) != 5 or not croniter.is_valid(schedule):
+            if len(schedule.split()) != 5 or not croniter.is_valid(schedule) or schedule_problem(schedule):
                 warnings.append(f"Skipped job '{name}': invalid schedule '{schedule}'")
                 continue
             targets = [str(x) for x in _as_list(j.get("targets"))]

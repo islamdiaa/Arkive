@@ -4,6 +4,8 @@ API integration tests for settings endpoints.
 Tests: get, bulk update, single key update, forbidden key, reset, export, import, cron preview.
 """
 
+import json
+
 import pytest
 import yaml
 
@@ -206,6 +208,33 @@ async def test_cron_preview(client):
     assert "next_runs" in body
     assert len(body["next_runs"]) == 3
     assert body["cron"] == "0 2 * * *"
+
+
+async def test_cron_preview_shows_the_schedulers_times(client):
+    """The preview is built from the scheduler's trigger, not from croniter in UTC."""
+    from datetime import UTC
+
+    from app.utils.cron import next_fire_times
+
+    api_key = await setup_auth(client)
+    resp = await client.get(
+        "/api/settings/cron-preview?expr=0 3 1-7 * 0",
+        headers=auth_headers(api_key),
+    )
+    assert resp.status_code == 200
+    expected = [f.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") for f in next_fire_times("0 3 1-7 * 0", count=3)]
+    assert resp.json()["next_runs"] == expected
+
+
+@pytest.mark.parametrize("expr", ["0 3 L * *", "0 7 * * 5%233", "0 23-3 * * *", "0 0 30 2 *"])
+async def test_cron_preview_refuses_what_the_scheduler_cannot_run(client, expr):
+    api_key = await setup_auth(client)
+    resp = await client.get(
+        f"/api/settings/cron-preview?expr={expr}",
+        headers=auth_headers(api_key),
+    )
+    assert resp.status_code == 400
+    assert "unsupported cron expression" in json.dumps(resp.json()).lower()
 
 
 async def test_cron_preview_invalid(client):
