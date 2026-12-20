@@ -299,7 +299,11 @@ export interface StaleJob {
   job_name: string;
   last_good_at: string | null;
   threshold_hours: number | null;
+  /** null for a job reported because of `schedule_problem` before any window has passed. */
   overdue_hours: number | null;
+  schedule?: string;
+  /** Why the scheduler cannot run `schedule`; null or absent when it can. */
+  schedule_problem?: string | null;
 }
 
 export interface BackupFreshness {

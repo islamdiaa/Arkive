@@ -308,6 +308,62 @@ class TestEvaluateFreshness:
         text = freshness.describe_stale_job({"job_name": "DB Dumps", "last_good_at": None, "threshold_hours": 15.0})
         assert text == "DB Dumps has never produced a good backup (expected within 15 h)."
 
+    @pytest.mark.parametrize(
+        "schedule",
+        [
+            "0 3 L * *",  # the scheduler has no "last day" in a five-field expression
+            "0 7 * * 5#3",  # nor an nth weekday
+            "0 23-3 * * *",  # nor a range that wraps
+            "0 0 30 2 *",  # builds, and never comes up
+        ],
+    )
+    async def test_a_schedule_the_scheduler_cannot_run_is_stale_at_once(self, fresh_db, schedule):
+        # Stored by a release that accepted it. The job is an hour old and
+        # nowhere near any threshold, but it is never going to run.
+        await _add_job(fresh_db, schedule=schedule, created=NOW - timedelta(hours=1))
+        result = await freshness.evaluate_freshness(fresh_db, NOW)
+        assert result["stale"] is True and result["healthy"] is False
+        stale = result["stale_jobs"][0]
+        assert stale["schedule"] == schedule
+        assert stale["schedule_problem"]
+        assert stale["overdue_hours"] is None
+        assert result["jobs"][0]["schedule_problem"] == stale["schedule_problem"]
+
+    async def test_a_manual_run_does_not_hide_a_schedule_that_cannot_run(self, fresh_db):
+        await _add_job(fresh_db, schedule="0 3 L * *")
+        await _add_run(fresh_db, "r1", NOW - timedelta(hours=1))
+        result = await freshness.evaluate_freshness(fresh_db, NOW)
+        assert [job["job_id"] for job in result["stale_jobs"]] == ["j1"]
+        assert result["stale_jobs"][0]["last_good_at"] == _ts(NOW - timedelta(hours=1))
+
+    async def test_a_runnable_schedule_carries_no_problem(self, fresh_db):
+        await _add_job(fresh_db, schedule="0 3 1-7 * 0", created=NOW - timedelta(hours=1))
+        result = await freshness.evaluate_freshness(fresh_db, NOW)
+        assert result["stale"] is False
+        assert result["jobs"][0]["schedule_problem"] is None
+
+    async def test_an_overdue_job_with_a_good_schedule_has_no_problem_text(self, fresh_db):
+        await _add_job(fresh_db)
+        await _add_run(fresh_db, "r1", NOW - timedelta(hours=40))
+        stale = (await freshness.evaluate_freshness(fresh_db, NOW))["stale_jobs"][0]
+        assert stale["schedule_problem"] is None and stale["schedule"] == "0 7 * * *"
+        assert "has not produced a good backup" in freshness.describe_stale_job(stale)
+
+    def test_describe_a_job_whose_schedule_cannot_run(self):
+        text = freshness.describe_stale_job(
+            {
+                "job_name": "Monthly",
+                "last_good_at": None,
+                "threshold_hours": None,
+                "schedule": "0 0 30 2 *",
+                "schedule_problem": "it never runs: no date matches it",
+            }
+        )
+        assert text == (
+            "Monthly is not running: the scheduler cannot run its schedule '0 0 30 2 *' "
+            "(it never runs: no date matches it). Edit the job and give it another schedule."
+        )
+
 
 class TestFreshnessJob:
     def _scheduler(self, tmp_path, notifier):
@@ -343,6 +399,24 @@ class TestFreshnessJob:
         async with aiosqlite.connect(tmp_path / "arkive.db") as db:
             cursor = await db.execute("SELECT COUNT(*) FROM activity_log WHERE type='backup' AND action='stale'")
             assert (await cursor.fetchone())[0] == 1
+
+    async def test_a_schedule_that_cannot_run_notifies_with_the_reason(self, tmp_path, monkeypatch):
+        await self._seed(tmp_path / "arkive.db", stale=False)
+        async with aiosqlite.connect(tmp_path / "arkive.db") as db:
+            await db.execute("UPDATE backup_jobs SET schedule = '0 3 L * *' WHERE id = 'j1'")
+            await db.commit()
+        ping = AsyncMock(return_value={"ok": True, "status_code": 200, "error": None})
+        monkeypatch.setattr(scheduler_mod, "ping_heartbeat", ping)
+        notifier = MagicMock()
+        notifier.send = AsyncMock()
+        sched = self._scheduler(tmp_path, notifier)
+
+        await sched._run_freshness_check()
+
+        args, kwargs = notifier.send.await_args
+        assert args[0] == "backup.stale" and kwargs["job_id"] == "j1"
+        assert "cannot run its schedule '0 3 L * *'" in args[2]
+        ping.assert_not_awaited()
 
     async def test_reminder_after_a_day(self, tmp_path, monkeypatch):
         await self._seed(tmp_path / "arkive.db", stale=True)

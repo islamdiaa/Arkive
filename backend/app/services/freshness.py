@@ -1,9 +1,10 @@
 """Backup freshness: is every scheduled job still producing good backups?
 
-A job is *stale* when its last good run is older than its schedule allows.
-This catches what per-run notifications cannot: runs that never happen
-(scheduler stopped, container down) and runs that "complete" without backing
-up the databases they exist for.
+A job is *stale* when its last good run is older than its schedule allows, or
+when the scheduler cannot run its schedule at all. This catches what per-run
+notifications cannot: runs that never happen (scheduler stopped, container
+down, a schedule that never fires) and runs that "complete" without backing up
+the databases they exist for.
 
 A run counts as good when it succeeded, or when it was partial but still
 wrote a snapshot — and, for jobs that dump databases on a system that has
@@ -19,6 +20,7 @@ import aiosqlite
 from croniter import croniter
 
 from app.services.settings_store import get_int_setting
+from app.utils.cron import schedule_problem
 
 logger = logging.getLogger("arkive.freshness")
 
@@ -85,6 +87,18 @@ def _schedule_gap(schedule: str, now: datetime) -> float | None:
     fires.sort()
     gaps = [(b - a).total_seconds() for a, b in zip(fires, fires[1:])]
     return max(gaps) / 3600 if gaps else None
+
+
+@lru_cache(maxsize=512)
+def unschedulable_reason(schedule: str) -> str | None:
+    """Why the scheduler cannot run ``schedule``, or None when it can.
+
+    Earlier releases stored schedules the scheduler refuses (``0 3 L * *``) or
+    that never come up (``0 0 30 2 *``); such a job is never run. Cached: the
+    answer depends on the expression alone, and /api/status asks on every
+    dashboard poll.
+    """
+    return schedule_problem(schedule)
 
 
 def threshold_hours_for(schedule: str, override_hours: int = 0, now: datetime | None = None) -> float | None:
@@ -171,7 +185,12 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
 
         reference = _parse_ts(last_good_at) or _parse_ts(created_at)
         age_hours = (now - reference).total_seconds() / 3600 if reference else None
-        stale = threshold is not None and age_hours is not None and age_hours > threshold
+        overdue = threshold is not None and age_hours is not None and age_hours > threshold
+        # A job the scheduler cannot run never produces a backup. Say so now:
+        # its threshold is either missing or as long as the gap croniter reads
+        # into the expression (over a month for "0 3 L * *").
+        problem = unschedulable_reason(schedule)
+        stale = overdue or problem is not None
 
         entry = {
             "job_id": job_id,
@@ -182,6 +201,7 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
             "threshold_hours": threshold,
             "age_hours": round(age_hours, 2) if age_hours is not None else None,
             "stale": stale,
+            "schedule_problem": problem,
             "last_run_bad": last_run_bad,
         }
         result["jobs"].append(entry)
@@ -192,7 +212,9 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
                     "job_name": name,
                     "last_good_at": last_good_at,
                     "threshold_hours": threshold,
-                    "overdue_hours": round(age_hours - threshold, 2),
+                    "overdue_hours": round(age_hours - threshold, 2) if overdue else None,
+                    "schedule": schedule,
+                    "schedule_problem": problem,
                 }
             )
         if stale or last_run_bad:
@@ -207,6 +229,13 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
 
 def describe_stale_job(job: dict) -> str:
     """One-line human description, used for notifications and activity."""
+    problem = job.get("schedule_problem")
+    if problem:
+        schedule = job.get("schedule") or ""
+        return (
+            f"{job['job_name']} is not running: the scheduler cannot run its schedule "
+            f"'{schedule}' ({problem}). Edit the job and give it another schedule."
+        )
     threshold = job.get("threshold_hours")
     window = f"{threshold:g} h" if isinstance(threshold, (int, float)) else "its schedule"
     if job.get("last_good_at"):

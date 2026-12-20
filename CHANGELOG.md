@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- A job that was already saved with a schedule the scheduler cannot run is reported as overdue at once: the dashboard alert, the **Backups overdue** notification and the Activity feed give the reason, and the heartbeat stops until the schedule is changed. Before, such a job stayed quiet for as long as the gap its expression seemed to describe plus a quarter (about 39 days for `0 3 L * *`), and with the default settings a job with a date that never comes, such as `0 0 30 2 *`, was not reported at all.
+
 ## [0.7.5] - 2026-12-21
 
 Arkive 0.7.5 refuses schedules that the scheduler cannot run and corrects the next run times it shows. The image has fixes for the findings Trivy reports as HIGH on 0.7.4, in restic, rclone and three Debian packages.

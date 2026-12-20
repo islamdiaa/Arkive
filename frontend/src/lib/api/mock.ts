@@ -64,7 +64,7 @@ const DEMO_STATUS = {
   backup_freshness: {
     stale: false,
     checked_at: new Date(Date.now() - 300000).toISOString(),
-    stale_jobs: [] as Array<{ job_id: string; job_name: string; last_good_at: string | null; threshold_hours: number | null; overdue_hours: number | null }>,
+    stale_jobs: [] as Array<{ job_id: string; job_name: string; last_good_at: string | null; threshold_hours: number | null; overdue_hours: number | null; schedule?: string; schedule_problem?: string | null }>,
   },
   recovery_kit_confirmed: false,
   last_drill: DEMO_LAST_DRILL as typeof DEMO_LAST_DRILL | null,
