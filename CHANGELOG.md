@@ -9,6 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-21
+
+Arkive 0.7.5 refuses schedules that the scheduler cannot run and corrects the next run times it shows. The image has fixes for the findings Trivy reports as HIGH on 0.7.4, in restic, rclone and three Debian packages.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.3 and 0.7.4.
+- Look at Settings → Schedule after the upgrade. An enabled job that shows no next run has a schedule the scheduler cannot run, and it has not been running. Give it another schedule.
+- If you back up to an SFTP server that offers only a DSA host key, or with a DSA key file, switch to another key type before you upgrade. The SSH library in restic and rclone no longer supports DSA.
+
 ### Fixed
 - A schedule that the scheduler cannot run is refused when it is saved. Before, a job could be saved or imported with a cron expression such as `0 3 L * *` (last day of the month), `0 7 * * 5#3` (third Friday), an hour range that wraps (`23-3`) or a date that never comes (`0 0 30 2 *`). The job was listed with a next run time and never ran, and the stale backup warning came only after the gap the schedule implied, more than five weeks for a monthly one. A job already saved with such a schedule stays as it is and still does not run: it now shows no next run under Settings → Schedule, and it needs a schedule the picker accepts. The restore drill schedule is checked the same way; a drill schedule like that used to fall back to Sundays at 07:00 without saying so.
 - The next run times shown are the scheduler's. The "Next runs" list in the schedule picker and the next run under Settings → Schedule were worked out as if the cron expression were in UTC, so in a container with another time zone they were off by that zone's distance from UTC. The jobs themselves ran at the right time.
@@ -18,6 +26,11 @@ When a version is tagged, its section here becomes the GitHub release notes
 - restic 0.20.0 and rclone 1.76.1 are rebuilt with `golang.org/x/net` 0.64.0, which fixes CVE-2026-97044 and CVE-2026-97047. Trivy reports both as HIGH on 0.7.4. The first is high CPU use while converting a very long, invalid hostname. The second is slow handling of a very large number of HTTP trailers in the HTTP/2 server code, which runs inside Arkive only where rclone serves restic over a local pipe.
 - The rebuild also moves `golang.org/x/crypto` in both tools from 0.58.0 to 0.60.0, because the new `golang.org/x/net` requires it. Its SSH code no longer supports DSA keys. An SFTP target stops connecting if its server offers only a DSA host key or if its key file is a DSA key. OpenSSH removed DSA in version 10.0.
 - The image has Debian's shadow 1:4.13.1+dfsg1-0+deb12u1 (the `login` and `passwd` packages), which fixes CVE-2026-150246. Trivy reports it as HIGH on 0.7.4. It needs a privileged process that passes text chosen by an attacker to `usermod`, and nothing in the image does that. The update clears the finding.
+- The image has Debian's expat 2.5.0-1+deb12u6 (`libexpat1`), which fixes CVE-2026-113351, CVE-2026-115506, CVE-2026-117610, CVE-2026-118370 and CVE-2026-137992. Trivy reports all five as HIGH on 0.7.4. They need a program that parses XML supplied by an attacker, and Arkive's own code parses no XML. The update clears the findings.
+- PyYAML 6.0.5 (was 6.0.4) limits the length of base-60 integers, which fixes CVE-2026-142207. Arkive reads YAML when you import a configuration file, from `config.yaml` and from its app profiles.
+
+### Changed
+- Updated dependencies: FastAPI 0.168.1, uvicorn 0.57.0 and Apprise 2.4.0 in the backend; SvelteKit 3.5.3, Svelte 5.61.1, Vite 8.4.4 and Chart.js 4.6.3 in the web interface.
 
 ## [0.7.4] - 2026-12-13
 
@@ -351,7 +364,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/islamdiaa/Arkive/compare/v0.7.1...v0.7.2
