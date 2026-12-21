@@ -2,7 +2,7 @@
 fastapi==0.168.1
 uvicorn[standard]==0.57.0
 python-multipart==0.0.34
-sse-starlette==3.7.1
+sse-starlette==4.0.1
 
 # Database
 aiosqlite==0.22.1
