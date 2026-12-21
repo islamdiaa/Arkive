@@ -67,10 +67,12 @@ def _schedule_gap(schedule: str, now: datetime) -> float | None:
     try:
         if not croniter.is_valid(schedule):
             return None
-        fires = [croniter(schedule, now).get_next(datetime)]
+        # day_or=False: the scheduler runs a schedule with both day fields set
+        # only on days that match both, so the gap is measured the same way.
+        fires = [croniter(schedule, now, day_or=False).get_next(datetime)]
         # get_prev excludes its start time; start just after `now` so a run
         # exactly at `now` (likely: `now` is rounded to the hour) is counted.
-        it = croniter(schedule, now + timedelta(seconds=1))
+        it = croniter(schedule, now + timedelta(seconds=1), day_or=False)
         cutoff = now - timedelta(days=8)
         while len(fires) < _MAX_SAMPLED_RUNS:
             fire = it.get_prev(datetime)
