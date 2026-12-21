@@ -720,6 +720,13 @@ When changing discovery behavior:
 When changing scheduler behavior:
 - verify scheduled and manual triggers separately
 - preserve clear semantics for `skipped`, `failed`, and `cancelled`
+- the APScheduler trigger from `crontab_trigger` is the only authority on when
+  a schedule runs. croniter accepts expressions the trigger refuses (`L`, `#`,
+  a range that wraps), reads an expression in the zone it is handed and fires
+  when either day field matches, where the trigger wants both. Anything that
+  stores a schedule calls `schedule_problem` first, run times shown to the
+  user come from `next_fire_times`, and the freshness gap passes
+  `day_or=False` (`utils/cron.py`)
 
 When changing provider config handling:
 - normalize before validation and persistence

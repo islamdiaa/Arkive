@@ -11,7 +11,6 @@ import uuid
 from datetime import UTC, datetime
 
 import aiosqlite
-from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.dependencies import (
@@ -25,6 +24,7 @@ from app.core.dependencies import (
 )
 from app.models.jobs import BackupJobCreate, BackupJobUpdate
 from app.services.orchestrator import cleanup_stale_backup_lock
+from app.utils.cron import next_fire_times
 from app.utils.cron_validation import validate_cron_expression
 
 logger = logging.getLogger("arkive.api.jobs")
@@ -68,9 +68,11 @@ async def _enrich_job(db: aiosqlite.Connection, job: dict) -> dict:
     next_run = None
     if job.get("schedule") and job.get("enabled"):
         try:
-            cron = croniter(job["schedule"], datetime.now(UTC))
-            next_dt = cron.get_next(datetime)
-            next_run = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            # From the scheduler's own trigger, in its time zone: croniter
+            # would read the expression as UTC.
+            fires = next_fire_times(job["schedule"])
+            if fires:
+                next_run = fires[0].astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         except (ValueError, KeyError) as exc:
             logger.warning("Failed to compute next_run for job %s: %s", job["id"], exc)
     job["next_run"] = next_run

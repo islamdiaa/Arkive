@@ -9,6 +9,11 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- A schedule that the scheduler cannot run is refused when it is saved. Before, a job could be saved or imported with a cron expression such as `0 3 L * *` (last day of the month), `0 7 * * 5#3` (third Friday), an hour range that wraps (`23-3`) or a date that never comes (`0 0 30 2 *`). The job was listed with a next run time and never ran, and the stale backup warning came only after the gap the schedule implied, more than five weeks for a monthly one. A job already saved with such a schedule stays as it is and still does not run: it now shows no next run under Settings → Schedule, and it needs a schedule the picker accepts. The restore drill schedule is checked the same way; a drill schedule like that used to fall back to Sundays at 07:00 without saying so.
+- The next run times shown are the scheduler's. The "Next runs" list in the schedule picker and the next run under Settings → Schedule were worked out as if the cron expression were in UTC, so in a container with another time zone they were off by that zone's distance from UTC. The jobs themselves ran at the right time.
+- A schedule that sets both day-of-month and day-of-week runs only on days that match both, so `0 3 1-7 * 0` is the first Sunday of the month. The preview and the stale backup check counted days that match either one, which showed runs that never happened and could call such a job stale while it was on schedule.
+
 ### Security
 - restic 0.20.0 and rclone 1.76.1 are rebuilt with `golang.org/x/net` 0.64.0, which fixes CVE-2026-97044 and CVE-2026-97047. Trivy reports both as HIGH on 0.7.4. The first is high CPU use while converting a very long, invalid hostname. The second is slow handling of a very large number of HTTP trailers in the HTTP/2 server code, which runs inside Arkive only where rclone serves restic over a local pipe.
 - The rebuild also moves `golang.org/x/crypto` in both tools from 0.58.0 to 0.60.0, because the new `golang.org/x/net` requires it. Its SSH code no longer supports DSA keys. An SFTP target stops connecting if its server offers only a DSA host key or if its key file is a DSA key. OpenSSH removed DSA in version 10.0.

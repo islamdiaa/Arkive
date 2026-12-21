@@ -9,7 +9,7 @@ Drills run once a week by default. Configure them under **Settings â†’ General â
 | Setting | Default | Range |
 |---------|---------|-------|
 | Scheduled drills | enabled | on or off |
-| Drill schedule | `0 7 * * 0` (Sundays 07:00) | any cron expression |
+| Drill schedule | `0 7 * * 0` (Sundays 07:00) | any cron expression the schedule picker accepts |
 | Databases per drill | 3 | 1 to 100 |
 | Max dump size (MB) | 2048 | 1 to 1048576. Larger dumps are skipped to keep drills quick. |
 
