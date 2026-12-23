@@ -722,6 +722,9 @@ When opening an app's SQLite file:
   with a plain path, or an unquoted `#` or `?` in a URI, the shell creates a
   missing file in the app's folder and returns a valid, empty copy with exit
   code 0. A file that is gone by the time of the dump is a failed dump
+- `immutable=1` ignores locks and the rollback journal, so it is only allowed
+  when `_sqlite_mid_write` says no transaction is open: a half-written file
+  passes `integrity_check`
 
 When changing scheduler behavior:
 - verify scheduled and manual triggers separately

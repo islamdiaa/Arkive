@@ -75,6 +75,12 @@ SQLITE_GONE_ERROR = (
     "the file no longer exists: it was there when Arkive last looked for databases, and was deleted or "
     "renamed before it could be copied. The next run looks again."
 )
+SQLITE_MID_WRITE_ERROR = (
+    "cannot copy consistently: the app was in the middle of writing to this database, or stopped before it "
+    "finished, so the file holds half of a change. The next run tries again. If this repeats, restart the app."
+)
+# How long one copy attempt waits for the app to finish a write.
+_SQLITE_BUSY_TIMEOUT_MS = 5000
 # How often a dump with DBDumper.min_free_bytes set checks free space.
 _SPACE_CHECK_BYTES = 64 * 1024 * 1024
 
@@ -768,6 +774,23 @@ def _is_gone(path: str) -> bool:
     except OSError:
         return False
     return False
+
+
+def _sqlite_mid_write(path: str) -> bool:
+    """Whether a rollback journal says that a transaction is unfinished.
+
+    The journal starts with a fixed 8-byte value while a transaction is open,
+    also after a crash. When none is open the file is missing, empty or starts
+    with zeros, whatever the app's ``journal_mode`` and ``locking_mode``. A
+    journal that cannot be read counts as open.
+    """
+    try:
+        with open(f"{path}-journal", "rb") as f:
+            return any(f.read(8))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _file_state(path: str) -> tuple[int, int] | None:
@@ -1478,9 +1501,10 @@ class DBDumper:
         database open. Without a ``-shm`` it can't open a WAL database at all,
         and the only option is ``immutable=1``, which ignores the WAL and takes
         no locks. That is only safe when the WAL holds nothing (the app closed
-        the database and everything was checkpointed into the main file) and the
-        file doesn't change during the copy — otherwise recent writes (possibly
-        all of them) would be silently missing from a copy that still passes
+        the database and everything was checkpointed into the main file), no
+        transaction is open in the rollback journal and the file doesn't change
+        during the copy — otherwise recent writes would be missing from the copy,
+        or half of an unfinished one would be in it, and it would still pass
         ``integrity_check``.
 
         Returns ``(result, None)`` on success or ``(None, error)``.
@@ -1506,13 +1530,15 @@ class DBDumper:
             )
 
         for _ in range(self.sqlite_immutable_attempts):
+            if _sqlite_mid_write(host_path):
+                return None, SQLITE_MID_WRITE_ERROR
             before = _file_state(host_path)
             result = await run_backup(_sqlite_uri(host_path, "mode=ro&immutable=1"))
             if not _sqlite_backup_ok(result, partial):
                 return None, (result.stderr or result.stdout or ro_error or "sqlite3 .backup failed").strip()
             after = _file_state(host_path)
             wal_now = os.path.exists(wal) and os.path.getsize(wal) > 0
-            if before == after and not wal_now:
+            if before == after and not wal_now and not _sqlite_mid_write(host_path):
                 return result, None
             logger.info("SQLite file %s changed during an immutable copy; retrying", host_path)
         return None, (
@@ -1557,7 +1583,8 @@ class DBDumper:
             # Use host sqlite3 binary — NEVER cp
             # shlex.quote() prevents injection via dump_path containing spaces/special chars
             async def _run_backup(source: str):
-                return await run_command(["sqlite3", source, f".backup {shlex.quote(partial)}"])
+                wait = f".timeout {_SQLITE_BUSY_TIMEOUT_MS}"
+                return await run_command(["sqlite3", source, wait, f".backup {shlex.quote(partial)}"])
 
             result = await _run_backup(_sqlite_uri(host_path, "mode=rw"))
             if not _sqlite_backup_ok(result, partial):

@@ -293,8 +293,8 @@ class TestSQLiteInjection:
 
         # Create a fake dump file so size check passes
         async def fake_run(cmd, **kwargs):
-            # Write a fake file at the dump path (3rd element is ".backup 'path'")
-            dump_arg = cmd[2]
+            # Write a fake file at the dump path (the last element is ".backup 'path'")
+            dump_arg = cmd[-1]
             if not dump_arg.startswith(".backup "):
                 return mock_result  # PRAGMA calls on the finished dump
             # Extract path from .backup 'path'
@@ -335,7 +335,7 @@ class TestSQLiteInjection:
         integrity_ok = MagicMock(returncode=0, stderr="", stdout="ok\n")
 
         async def fake_run(cmd, **kwargs):
-            backup_arg = cmd[2]
+            backup_arg = cmd[-1]
             if backup_arg.startswith("PRAGMA integrity_check"):
                 return integrity_ok
             if not backup_arg.startswith(".backup "):
@@ -379,7 +379,7 @@ class TestSQLiteInjection:
         mock_result.stdout = "ok"
 
         async def fake_run(cmd, **kwargs):
-            backup_arg = cmd[2]
+            backup_arg = cmd[-1]
             if not backup_arg.startswith(".backup "):
                 return mock_result  # PRAGMA calls on the finished dump
             captured_cmd.extend(cmd)
@@ -393,7 +393,7 @@ class TestSQLiteInjection:
             await dumper._dump_sqlite(db)
 
         # The .backup argument must be properly quoted (contains the space path)
-        backup_arg = captured_cmd[2]
+        backup_arg = captured_cmd[-1]
         assert backup_arg.startswith(".backup ")
         # shlex.quote wraps paths with spaces in single quotes
         assert "'" in backup_arg or '"' in backup_arg
