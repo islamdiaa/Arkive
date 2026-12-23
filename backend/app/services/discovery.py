@@ -112,6 +112,13 @@ SKIP_DIRS = {
     "restore",
     "restores",
 }
+# Throwaway browser profiles that Playwright and Puppeteer create under a random
+# name in the temp folder and delete when the browser closes. The SQLite files in
+# them are usually gone before they can be dumped, and nothing ever reads them
+# again. Named in docs/troubleshooting.md with the skipped folders.
+TEMP_PROFILE_DIR = re.compile(
+    r"playwright_(chromium|firefox|webkit)dev_profile-|puppeteer_dev_(chrome|firefox)_profile-"
+)
 SKIP_FILES = {"Thumbs.db"}
 # Names in /mnt on Unraid that are not pools: the user-share views, and where
 # the Unassigned Devices plugin mounts disks and network shares.
@@ -324,8 +331,8 @@ class DiscoveryEngine:
             if current_depth >= MAX_DEPTH:
                 dirnames.clear()
                 continue
-            # Skip known large directories
-            dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS]
+            # Skip known large directories and throwaway browser profiles
+            dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not TEMP_PROFILE_DIR.match(d)]
 
             for fname in filenames:
                 if fname in SKIP_FILES:

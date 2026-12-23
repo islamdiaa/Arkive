@@ -717,6 +717,12 @@ When changing discovery behavior:
 - verify backup-time discovery persistence
 - verify status aggregation against the persisted discovery data
 
+When opening an app's SQLite file:
+- pass `sqlite3` a URI from `_sqlite_uri` (`db_dumper.py`), never the plain path:
+  with a plain path, or an unquoted `#` or `?` in a URI, the shell creates a
+  missing file in the app's folder and returns a valid, empty copy with exit
+  code 0. A file that is gone by the time of the dump is a failed dump
+
 When changing scheduler behavior:
 - verify scheduled and manual triggers separately
 - preserve clear semantics for `skipped`, `failed`, and `cancelled`

@@ -315,7 +315,10 @@ class TestSQLiteInjection:
         import shlex
 
         dumper = _make_dumper(tmp_path)
-        db = _make_db(db_type="sqlite", db_name="logs.db", host_path="/data/logs.db")
+        source = tmp_path / "app #1" / "logs.db"
+        source.parent.mkdir()
+        source.write_bytes(b"x")
+        db = _make_db(db_type="sqlite", db_name="logs.db", host_path=str(source))
 
         first = MagicMock()
         first.returncode = 0
@@ -348,10 +351,12 @@ class TestSQLiteInjection:
             result = await dumper._dump_sqlite(db)
 
         assert result.status == "success"
-        assert calls[0][1] == "/data/logs.db"
+        # No mode creates a missing file, and a "#" stays part of the path.
+        uri = f"file:{tmp_path}/app%20%231/logs.db"
+        assert calls[0][1] == f"{uri}?mode=rw"
         # A consistent read-only open (reads the WAL, shares locks) is tried
         # before immutable mode, which ignores the WAL.
-        assert calls[1][1] == "file:/data/logs.db?mode=ro"
+        assert calls[1][1] == f"{uri}?mode=ro"
 
     @pytest.mark.asyncio
     async def test_path_with_spaces_is_quoted(self, tmp_path):

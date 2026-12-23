@@ -9,6 +9,11 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- A SQLite file that disappears between discovery and its dump is now a failed dump with that reason. Where Arkive could write to the app's folder, it used to leave an empty file at the old path and record an empty copy as a good backup. Folders mapped read-only, as in the Unraid template, were not affected.
+- SQLite files with `#`, `?` or `%` in their path can be copied from a folder mapped read-only. Before, such a dump could fail, and where Arkive could write, a locked database could end up as an empty copy.
+- Temporary browser profiles made by Playwright and Puppeteer are no longer listed as databases. They are usually deleted before the dump, which made the run **partial**.
+
 ## [0.7.5] - 2026-12-21
 
 Arkive 0.7.5 refuses schedules that the scheduler cannot run and corrects the next run times it shows. The image has fixes for the findings Trivy reports as HIGH on 0.7.4, in restic, rclone and three Debian packages.

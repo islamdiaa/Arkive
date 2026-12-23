@@ -65,6 +65,66 @@ class TestSQLiteDump:
 
         assert result.status == "failed"
 
+    async def test_file_that_is_gone_fails_and_is_not_created(self, tmp_config, tmp_path):
+        """sqlite3 creates a missing database when it may write: an empty file for the app, an empty "backup"."""
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(
+            container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(app_dir / "app.db")
+        )
+
+        result = await dumper._dump_sqlite(db)
+
+        assert result.status == "failed"
+        assert "no longer exists" in result.error
+        assert list(app_dir.iterdir()) == []
+        assert list(tmp_config.dump_dir.iterdir()) == []
+
+    async def test_gone_file_keeps_the_last_good_dump(self, tmp_config, tmp_path):
+        src = tmp_path / "app.db"
+        conn = sqlite3.connect(str(src))
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(src))
+        good = (await dumper.dump_all([db]))[0]
+        assert good.status == "success", good.error
+
+        src.unlink()
+        gone = (await dumper.dump_all([db]))[0]
+
+        assert gone.status == "failed"
+        assert os.path.exists(good.dump_path)
+
+    @pytest.mark.parametrize("folder", ["app #1", "what?", "100%41"])
+    async def test_uri_characters_in_the_path_of_a_locked_database(self, tmp_config, tmp_path, folder):
+        """The read-only fallback opens the file it was given, not the name up to the "#"."""
+        app_dir = tmp_path / "apps" / folder
+        app_dir.mkdir(parents=True)
+        src = app_dir / "app.db"
+        conn = sqlite3.connect(str(src))
+        conn.execute("CREATE TABLE items (name TEXT)")
+        conn.execute("INSERT INTO items VALUES ('alpha')")
+        conn.commit()
+        conn.execute("BEGIN EXCLUSIVE")
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(src))
+
+        try:
+            result = await dumper._dump_sqlite(db)
+        finally:
+            conn.rollback()
+            conn.close()
+
+        assert result.status == "success", result.error
+        copy = sqlite3.connect(result.dump_path)
+        rows = copy.execute("SELECT name FROM items").fetchall()
+        copy.close()
+        assert rows == [("alpha",)]
+        assert [p.name for p in (tmp_path / "apps").iterdir()] == [folder]
+
 
 def _newer_schema_db(path, entry="trigger"):
     """A healthy database with one schema entry no SQLite parses: what a

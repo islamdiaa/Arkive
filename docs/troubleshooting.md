@@ -47,6 +47,7 @@ SQLite databases are files, and Arkive looks for them in the folders a container
 - Arkive reads the files through the shares mapped into its own container. A folder mapped by a pool or disk path (`/mnt/cache/appdata/sonarr`, `/mnt/nvme/appdata/sonarr`, `/mnt/disk1/appdata/sonarr`) is read as `/mnt/user/appdata/sonarr`. If your apps keep their data in a share other than `appdata`, map that share into Arkive with the same host and container path, read-only.
 - The file name has to end in `.db`, `.sqlite` or `.sqlite3`, and the file has to be in the mapped folder or at most two folders below it.
 - Folders named `cache`, `tmp`, `backup`, `backups`, `dump`, `dumps`, `restore`, `restores` or `node_modules` are skipped, and so are media folders (`media`, `movies`, `tv`, `music`, `photos`, `audiobooks`, `downloads`, `transcode`).
+- Temporary browser profiles made by Playwright and Puppeteer (`playwright_chromiumdev_profile-…`, `puppeteer_dev_chrome_profile-…`) are skipped. The browser deletes them when it closes.
 
 For an app with a profile in [`profiles/`](https://github.com/islamdiaa/Arkive/tree/main/profiles), Arkive takes the databases the profile names. It scans the mapped folders only when the profile names a SQLite file and none is at that path.
 

@@ -39,6 +39,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import aiosqlite
 import docker
@@ -69,6 +70,11 @@ PG_DUMPALL_TRAILER = b"PostgreSQL database cluster dump complete"
 MYSQL_DUMP_TRAILER = b"-- Dump completed"
 DUMP_TRAILERS = (PG_DUMP_TRAILER, PG_DUMPALL_TRAILER, MYSQL_DUMP_TRAILER)
 _TAIL_BYTES = 4096
+# A SQLite file that was there when databases were listed and is not any more.
+SQLITE_GONE_ERROR = (
+    "the file no longer exists: it was there when Arkive last looked for databases, and was deleted or "
+    "renamed before it could be copied. The next run looks again."
+)
 # How often a dump with DBDumper.min_free_bytes set checks free space.
 _SPACE_CHECK_BYTES = 64 * 1024 * 1024
 
@@ -739,6 +745,29 @@ def _sqlite_backup_ok(result, copy_path: str) -> bool:
     if result.returncode != 0 or "error" in (result.stderr or "").lower():
         return False
     return os.path.exists(copy_path) and os.path.getsize(copy_path) > 0
+
+
+def _sqlite_uri(path: str, options: str) -> str:
+    """URI that opens exactly ``path``, and never creates it.
+
+    Given a plain path, sqlite3 creates a missing database: the app gets an
+    empty file it did not make, and the "backup" is a valid, empty copy. Every
+    ``mode`` Arkive uses prevents that. Quoting matters for the same reason:
+    an unquoted ``#`` or ``?`` ends the file name early and drops the options,
+    ``mode`` included.
+    """
+    return f"file:{quote(os.fsencode(path))}?{options}"
+
+
+def _is_gone(path: str) -> bool:
+    """True only when the file does not exist, not when it cannot be looked at."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _file_state(path: str) -> tuple[int, int] | None:
@@ -1456,7 +1485,7 @@ class DBDumper:
 
         Returns ``(result, None)`` on success or ``(None, error)``.
         """
-        result = await run_backup(f"file:{host_path}?mode=ro")
+        result = await run_backup(_sqlite_uri(host_path, "mode=ro"))
         if _sqlite_backup_ok(result, partial):
             return result, None
         ro_error = (result.stderr or result.stdout or "").strip()
@@ -1478,7 +1507,7 @@ class DBDumper:
 
         for _ in range(self.sqlite_immutable_attempts):
             before = _file_state(host_path)
-            result = await run_backup(f"file:{host_path}?mode=ro&immutable=1")
+            result = await run_backup(_sqlite_uri(host_path, "mode=ro&immutable=1"))
             if not _sqlite_backup_ok(result, partial):
                 return None, (result.stderr or result.stdout or ro_error or "sqlite3 .backup failed").strip()
             after = _file_state(host_path)
@@ -1530,11 +1559,15 @@ class DBDumper:
             async def _run_backup(source: str):
                 return await run_command(["sqlite3", source, f".backup {shlex.quote(partial)}"])
 
-            result = await _run_backup(host_path)
+            result = await _run_backup(_sqlite_uri(host_path, "mode=rw"))
             if not _sqlite_backup_ok(result, partial):
                 # Typical on a read-only mount: SQLite can't open the file read-write.
-                result, error = await self._sqlite_readonly_backup(host_path, partial, _run_backup)
+                result, error = None, ""
+                if not _is_gone(host_path):
+                    result, error = await self._sqlite_readonly_backup(host_path, partial, _run_backup)
                 if result is None:
+                    if _is_gone(host_path):
+                        return failed(SQLITE_GONE_ERROR)
                     return failed(error, "failed", dump_path)
 
             # .backup preserves the source's WAL journal mode; switch the copy to a
