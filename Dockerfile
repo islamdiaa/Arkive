@@ -52,7 +52,7 @@ RUN git clone --depth 1 --branch "v${RCLONE_VERSION}" https://github.com/rclone/
 # ---------------------------------------------------------------------------
 # Stage 3 — Python Runtime
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.12-slim-trixie AS runtime
 ARG TARGETARCH
 ARG VERSION=0.7.6
 

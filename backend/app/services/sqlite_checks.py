@@ -7,9 +7,10 @@ is damage:
 - It needs something only the app has: a collation, a module, a function or
   a tokenizer (Plex's ``icu_root``). ``PRAGMA integrity_check`` cannot
   evaluate it, so the copy is ``unverifiable`` and kept.
-- Its schema is written for a newer SQLite. audiobookshelf's triggers use
-  ``GROUP_CONCAT(... ORDER BY ...)``, which SQLite reads since 3.44; the
-  image has Debian's 3.40. SQLite then refuses every statement with
+- Its schema is written for a newer SQLite. The image has Debian 13's 3.46.
+  Up to 0.7.6 it had 3.40, which could not read audiobookshelf's triggers:
+  they use ``GROUP_CONCAT(... ORDER BY ...)``, which SQLite reads since
+  3.44. SQLite then refuses every statement with
   ``malformed database schema (<name>) - near "ORDER": syntax error``. With
   its writable_schema flag set it skips the entries it cannot parse and
   checks the rest. A skipped trigger or view owns no pages, so ``ok`` still
