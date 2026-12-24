@@ -735,7 +735,9 @@ When changing scheduler behavior:
   when either day field matches, where the trigger wants both. Anything that
   stores a schedule calls `schedule_problem` first, run times shown to the
   user come from `next_fire_times`, and the freshness gap passes
-  `day_or=False` (`utils/cron.py`)
+  `day_or=False` (`utils/cron.py`). Older releases stored schedules the
+  trigger refuses; `evaluate_freshness` reports such a job as stale at once
+  (`unschedulable_reason`), because it never runs
 
 When changing provider config handling:
 - normalize before validation and persistence

@@ -31,8 +31,14 @@ export function relativeAge(iso: string | null | undefined, now: Date = new Date
 /**
  * One line per stale job, e.g.
  * "DB Dumps — last good backup 2 days ago (expected within 15 h)".
+ * A job whose schedule the scheduler cannot run gets the reason instead: it
+ * has no window to be late for, it never runs.
  */
 export function formatStaleJobLine(job: StaleJob, now: Date = new Date()): string {
+	if (job.schedule_problem) {
+		const schedule = job.schedule ? ` "${job.schedule}"` : '';
+		return `${job.job_name}: the scheduler cannot run its schedule${schedule} (${job.schedule_problem})`;
+	}
 	const age = relativeAge(job.last_good_at, now) ?? 'never';
 	return `${job.job_name} — last good backup ${age} (expected within ${formatHours(job.threshold_hours)})`;
 }

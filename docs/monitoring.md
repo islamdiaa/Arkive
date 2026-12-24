@@ -28,6 +28,8 @@ Examples of the automatic window:
 
 A job that has never had a good run is measured from when it was created. Paused jobs are not checked.
 
+A job whose schedule the scheduler cannot run is overdue at once, with no window to wait out, and stays overdue until the schedule is changed, even if you start it by hand. Arkive refuses such a schedule when a job is saved, but older releases accepted some: `L` for the last day of the month, `#` for the nth weekday, a range that wraps such as `23-3`, and a date that never comes such as 30 February. The alert and the notification give the reason.
+
 ### What counts as a good run
 
 - a run with status `success`, or
