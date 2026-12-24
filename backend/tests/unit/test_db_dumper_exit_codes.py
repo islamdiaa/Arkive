@@ -293,8 +293,8 @@ class TestSQLiteInjection:
 
         # Create a fake dump file so size check passes
         async def fake_run(cmd, **kwargs):
-            # Write a fake file at the dump path (3rd element is ".backup 'path'")
-            dump_arg = cmd[2]
+            # Write a fake file at the dump path (the last element is ".backup 'path'")
+            dump_arg = cmd[-1]
             if not dump_arg.startswith(".backup "):
                 return mock_result  # PRAGMA calls on the finished dump
             # Extract path from .backup 'path'
@@ -315,7 +315,10 @@ class TestSQLiteInjection:
         import shlex
 
         dumper = _make_dumper(tmp_path)
-        db = _make_db(db_type="sqlite", db_name="logs.db", host_path="/data/logs.db")
+        source = tmp_path / "app #1" / "logs.db"
+        source.parent.mkdir()
+        source.write_bytes(b"x")
+        db = _make_db(db_type="sqlite", db_name="logs.db", host_path=str(source))
 
         first = MagicMock()
         first.returncode = 0
@@ -332,7 +335,7 @@ class TestSQLiteInjection:
         integrity_ok = MagicMock(returncode=0, stderr="", stdout="ok\n")
 
         async def fake_run(cmd, **kwargs):
-            backup_arg = cmd[2]
+            backup_arg = cmd[-1]
             if backup_arg.startswith("PRAGMA integrity_check"):
                 return integrity_ok
             if not backup_arg.startswith(".backup "):
@@ -348,10 +351,12 @@ class TestSQLiteInjection:
             result = await dumper._dump_sqlite(db)
 
         assert result.status == "success"
-        assert calls[0][1] == "/data/logs.db"
+        # No mode creates a missing file, and a "#" stays part of the path.
+        uri = f"file:{tmp_path}/app%20%231/logs.db"
+        assert calls[0][1] == f"{uri}?mode=rw"
         # A consistent read-only open (reads the WAL, shares locks) is tried
         # before immutable mode, which ignores the WAL.
-        assert calls[1][1] == "file:/data/logs.db?mode=ro"
+        assert calls[1][1] == f"{uri}?mode=ro"
 
     @pytest.mark.asyncio
     async def test_path_with_spaces_is_quoted(self, tmp_path):
@@ -374,7 +379,7 @@ class TestSQLiteInjection:
         mock_result.stdout = "ok"
 
         async def fake_run(cmd, **kwargs):
-            backup_arg = cmd[2]
+            backup_arg = cmd[-1]
             if not backup_arg.startswith(".backup "):
                 return mock_result  # PRAGMA calls on the finished dump
             captured_cmd.extend(cmd)
@@ -388,7 +393,7 @@ class TestSQLiteInjection:
             await dumper._dump_sqlite(db)
 
         # The .backup argument must be properly quoted (contains the space path)
-        backup_arg = captured_cmd[2]
+        backup_arg = captured_cmd[-1]
         assert backup_arg.startswith(".backup ")
         # shlex.quote wraps paths with spaces in single quotes
         assert "'" in backup_arg or '"' in backup_arg

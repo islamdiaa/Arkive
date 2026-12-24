@@ -10,6 +10,10 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Fixed
+- A SQLite file that disappears between discovery and its dump is now a failed dump with that reason. Where Arkive could write to the app's folder, it used to leave an empty file at the old path and record an empty copy as a good backup. Folders mapped read-only, as in the Unraid template, were not affected.
+- A SQLite database that an app is writing to is never copied half-way. When a large write held the lock, Arkive could copy the file as it stood, with half of the change in it, and the copy passed the integrity check. Arkive now waits a few seconds for the write to finish, and otherwise the dump fails with that reason. Databases in WAL mode, which most apps use, were not affected.
+- SQLite files with `#`, `?` or `%` in their path can be copied from a folder mapped read-only. Before, such a dump could fail, and where Arkive could write, a locked database could end up as an empty copy.
+- Temporary browser profiles made by Playwright and Puppeteer are no longer listed as databases. They are usually deleted before the dump, which made the run **partial**.
 - A job that was already saved with a schedule the scheduler cannot run is reported as overdue at once: the dashboard alert, the **Backups overdue** notification and the Activity feed give the reason, and the heartbeat stops until the schedule is changed. Before, such a job stayed quiet for as long as the gap its expression seemed to describe plus a quarter (about 39 days for `0 3 L * *`), and with the default settings a job with a date that never comes, such as `0 0 30 2 *`, was not reported at all.
 
 ## [0.7.5] - 2026-12-21

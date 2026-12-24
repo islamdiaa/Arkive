@@ -297,6 +297,33 @@ class TestDiscovery:
         assert str(live_db) in found
         assert str(dump_db) not in found
 
+    def test_scan_sqlite_files_skips_temporary_browser_profiles(self, mock_config, tmp_path):
+        """Playwright and Puppeteer delete these profiles when the browser closes, often before the dump."""
+        from app.services.discovery import DiscoveryEngine
+
+        root = tmp_path / "browser-app"
+        kept = []
+        for folder, is_temporary in (
+            ("playwright_chromiumdev_profile-ab12Cd", True),
+            ("playwright_firefoxdev_profile-ab12Cd", True),
+            ("playwright_webkitdev_profile-ab12Cd", True),
+            ("puppeteer_dev_chrome_profile-ab12Cd", True),
+            ("puppeteer_dev_firefox_profile-ab12Cd", True),
+            # A profile the user keeps, and an app that only shares the name.
+            ("chrome-profile", False),
+            ("playwright", False),
+            ("my_playwright_chromiumdev_profile-1", False),
+        ):
+            (root / folder).mkdir(parents=True)
+            database = _make_sqlite(root / folder / "history.db")
+            if not is_temporary:
+                kept.append(str(database))
+
+        engine = DiscoveryEngine.__new__(DiscoveryEngine)
+        engine.config = mock_config
+
+        assert sorted(engine._scan_sqlite_files(str(root))) == sorted(kept)
+
     def test_scan_sqlite_files_finds_dot_sqlite_names(self, mock_config, tmp_path):
         """Apps such as Nginx Proxy Manager and Audiobookshelf name their database `<name>.sqlite`."""
         from app.services.discovery import DiscoveryEngine

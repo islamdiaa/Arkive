@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import threading
 
 import pytest
 
@@ -64,6 +65,138 @@ class TestSQLiteDump:
         result = await dumper._dump_sqlite(db)
 
         assert result.status == "failed"
+
+    async def test_file_that_is_gone_fails_and_is_not_created(self, tmp_config, tmp_path):
+        """sqlite3 creates a missing database when it may write: an empty file for the app, an empty "backup"."""
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(
+            container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(app_dir / "app.db")
+        )
+
+        result = await dumper._dump_sqlite(db)
+
+        assert result.status == "failed"
+        assert "no longer exists" in result.error
+        assert list(app_dir.iterdir()) == []
+        assert list(tmp_config.dump_dir.iterdir()) == []
+
+    async def test_gone_file_keeps_the_last_good_dump(self, tmp_config, tmp_path):
+        src = tmp_path / "app.db"
+        conn = sqlite3.connect(str(src))
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(src))
+        good = (await dumper.dump_all([db]))[0]
+        assert good.status == "success", good.error
+
+        src.unlink()
+        gone = (await dumper.dump_all([db]))[0]
+
+        assert gone.status == "failed"
+        assert os.path.exists(good.dump_path)
+
+    @pytest.mark.parametrize("folder", ["app #1", "what?", "100%41"])
+    async def test_uri_characters_in_the_path_of_a_locked_database(self, tmp_config, tmp_path, monkeypatch, folder):
+        """The read-only fallback opens the file it was given, not the name up to the "#"."""
+        monkeypatch.setattr("app.services.db_dumper._SQLITE_BUSY_TIMEOUT_MS", 100)
+        app_dir = tmp_path / "apps" / folder
+        app_dir.mkdir(parents=True)
+        src = app_dir / "app.db"
+        conn = sqlite3.connect(str(src))
+        conn.execute("CREATE TABLE items (name TEXT)")
+        conn.execute("INSERT INTO items VALUES ('alpha')")
+        conn.commit()
+        conn.execute("BEGIN EXCLUSIVE")
+        dumper = DBDumper(docker_client=None, config=tmp_config)
+        db = DiscoveredDatabase(container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(src))
+
+        try:
+            result = await dumper._dump_sqlite(db)
+        finally:
+            conn.rollback()
+            conn.close()
+
+        assert result.status == "success", result.error
+        copy = sqlite3.connect(result.dump_path)
+        rows = copy.execute("SELECT name FROM items").fetchall()
+        copy.close()
+        assert rows == [("alpha",)]
+        assert [p.name for p in (tmp_path / "apps").iterdir()] == [folder]
+
+
+def _mid_write(path, rows=3000):
+    """A connection that has written part of a transaction to the file and not committed it."""
+    conn = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("BEGIN")
+    conn.executemany("INSERT INTO items VALUES (?, ?)", [(i, "old" + "x" * 900) for i in range(rows)])
+    conn.execute("COMMIT")
+    conn.execute("PRAGMA cache_size=10")  # a small cache makes SQLite write before the commit
+    conn.execute("BEGIN EXCLUSIVE")
+    conn.execute("UPDATE items SET name = 'new' || substr(name, 4)")
+    return conn
+
+
+@pytest.mark.asyncio
+class TestUnfinishedTransaction:
+    """A file with half of a transaction in it passes integrity_check, so it must never be copied."""
+
+    def _db(self, path):
+        return DiscoveredDatabase(container_name="fake-app", db_type="sqlite", db_name="app.db", host_path=str(path))
+
+    async def test_half_written_file_is_not_a_backup(self, tmp_config, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.db_dumper._SQLITE_BUSY_TIMEOUT_MS", 100)
+        src = tmp_path / "app.db"
+        conn = _mid_write(src)
+        try:
+            result = await DBDumper(docker_client=None, config=tmp_config)._dump_sqlite(self._db(src))
+        finally:
+            conn.execute("ROLLBACK")
+            conn.close()
+
+        assert result.status == "failed"
+        assert "in the middle of writing" in result.error
+        assert list(tmp_config.dump_dir.iterdir()) == []
+
+    async def test_dump_waits_for_a_short_transaction(self, tmp_config, tmp_path):
+        src = tmp_path / "app.db"
+        conn = _mid_write(src)
+        timer = threading.Timer(1, lambda: conn.execute("COMMIT"))
+        timer.start()
+        try:
+            result = await DBDumper(docker_client=None, config=tmp_config)._dump_sqlite(self._db(src))
+        finally:
+            timer.join()
+            conn.close()
+
+        assert result.status == "success", result.error
+        copy = sqlite3.connect(result.dump_path)
+        assert copy.execute("SELECT DISTINCT substr(name, 1, 3) FROM items").fetchall() == [("new",)]
+        copy.close()
+
+    @pytest.mark.parametrize("journal_mode", ["delete", "truncate", "persist"])
+    async def test_idle_app_that_keeps_its_lock_is_still_copied(self, tmp_config, tmp_path, monkeypatch, journal_mode):
+        """locking_mode=EXCLUSIVE never lets go of the lock, and may leave a cleared journal behind."""
+        monkeypatch.setattr("app.services.db_dumper._SQLITE_BUSY_TIMEOUT_MS", 100)
+        src = tmp_path / "app.db"
+        conn = sqlite3.connect(str(src), isolation_level=None)
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        conn.execute(f"PRAGMA journal_mode={journal_mode}")
+        conn.execute("CREATE TABLE items (name TEXT)")
+        conn.execute("INSERT INTO items VALUES ('alpha')")
+        try:
+            result = await DBDumper(docker_client=None, config=tmp_config)._dump_sqlite(self._db(src))
+        finally:
+            conn.close()
+
+        assert result.status == "success", result.error
+        copy = sqlite3.connect(result.dump_path)
+        assert copy.execute("SELECT name FROM items").fetchall() == [("alpha",)]
+        copy.close()
 
 
 def _newer_schema_db(path, entry="trigger"):
