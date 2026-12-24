@@ -9,12 +9,24 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-24
+
+Arkive 0.7.6 fixes SQLite dumps that were recorded as good when the copy was empty or half-written. It also reports a saved job that can never run as overdue straight away.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.4 and 0.7.5.
+- A run that used to end in success can now end **partial**, because a SQLite file that is missing or locked by a long write fails its dump. The run names the database and the reason.
+- If you mapped app folders into Arkive with write access, look on the Databases page for SQLite databases with a size of 4 KB. An empty copy usually has that size.
+- If a **Backups overdue** alert appears right after the upgrade and says that a schedule cannot run, that job has not been running. Give it another schedule under Settings → Schedule.
+
 ### Fixed
 - A SQLite file that disappears between discovery and its dump is now a failed dump with that reason. Where Arkive could write to the app's folder, it used to leave an empty file at the old path and record an empty copy as a good backup. Folders mapped read-only, as in the Unraid template, were not affected.
 - A SQLite database that an app is writing to is never copied half-way. When a large write held the lock, Arkive could copy the file as it stood, with half of the change in it, and the copy passed the integrity check. Arkive now waits a few seconds for the write to finish, and otherwise the dump fails with that reason. Databases in WAL mode, which most apps use, were not affected.
 - SQLite files with `#`, `?` or `%` in their path can be copied from a folder mapped read-only. Before, such a dump could fail, and where Arkive could write, a locked database could end up as an empty copy.
 - Temporary browser profiles made by Playwright and Puppeteer are no longer listed as databases. They are usually deleted before the dump, which made the run **partial**.
 - A job that was already saved with a schedule the scheduler cannot run is reported as overdue at once: the dashboard alert, the **Backups overdue** notification and the Activity feed give the reason, and the heartbeat stops until the schedule is changed. Before, such a job stayed quiet for as long as the gap its expression seemed to describe plus a quarter (about 39 days for `0 3 L * *`), and with the default settings a job with a date that never comes, such as `0 0 30 2 *`, was not reported at all.
+
+### Changed
+- Updated backend dependencies: FastAPI 0.168.3, uvicorn 0.58.0, python-multipart 0.0.37, sse-starlette 4.0.1 and croniter 8.0.0.
 
 ## [0.7.5] - 2026-12-21
 
@@ -371,7 +383,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/islamdiaa/Arkive/compare/v0.7.2...v0.7.3
