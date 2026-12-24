@@ -61,6 +61,38 @@ describe('formatStaleJobLine', () => {
 		);
 		expect(line).toBe('Full Backup — last good backup never (expected within 30 h)');
 	});
+
+	it('gives the reason when the scheduler cannot run the schedule', () => {
+		const line = formatStaleJobLine(
+			{
+				job_id: 'a3',
+				job_name: 'Monthly',
+				last_good_at: null,
+				threshold_hours: null,
+				overdue_hours: null,
+				schedule: '0 0 30 2 *',
+				schedule_problem: 'it never runs: no date matches it',
+			},
+			NOW,
+		);
+		expect(line).toBe('Monthly: the scheduler cannot run its schedule "0 0 30 2 *" (it never runs: no date matches it)');
+	});
+
+	it('keeps the usual line when the schedule is fine', () => {
+		const line = formatStaleJobLine(
+			{
+				job_id: 'a4',
+				job_name: 'DB Dumps',
+				last_good_at: null,
+				threshold_hours: 30,
+				overdue_hours: 5,
+				schedule: '0 7 * * *',
+				schedule_problem: null,
+			},
+			NOW,
+		);
+		expect(line).toBe('DB Dumps — last good backup never (expected within 30 h)');
+	});
 });
 
 describe('staleJobHref', () => {

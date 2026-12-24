@@ -39,6 +39,30 @@ describe('StaleBackupsAlert', () => {
 		expect(neverLine.closest('a')).toHaveAttribute('href', '/backups?job=b2');
 	});
 
+	it('shows why a job with a schedule that cannot run is listed', () => {
+		render(StaleBackupsAlert, {
+			props: {
+				freshness: {
+					stale: true,
+					checked_at: null,
+					stale_jobs: [
+						{
+							job_id: 'c3',
+							job_name: 'Monthly',
+							last_good_at: null,
+							threshold_hours: null,
+							overdue_hours: null,
+							schedule: '0 3 L * *',
+							schedule_problem: 'no last day of the month',
+						},
+					],
+				},
+			},
+		});
+		const line = screen.getByText('Monthly: the scheduler cannot run its schedule "0 3 L * *" (no last day of the month)');
+		expect(line.closest('a')).toHaveAttribute('href', '/backups?job=c3');
+	});
+
 	it('still alerts when the job list is empty', () => {
 		render(StaleBackupsAlert, { props: { freshness: { stale: true, checked_at: null, stale_jobs: [] } } });
 		expect(screen.getByText('Backups are overdue')).toBeInTheDocument();
