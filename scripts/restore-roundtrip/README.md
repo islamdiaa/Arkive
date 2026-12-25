@@ -6,9 +6,9 @@ back, using real database servers and a real Arkive instance:
 1. starts a throwaway Docker-in-Docker daemon (nothing on the host is
    discovered, dumped, or swept by the Arkive under test)
 2. starts the fixtures: Postgres 16 and 17, MariaDB 11.4 (with and without
-   `MARIADB_DATABASE`), MySQL 8.4, an app that holds SQLite databases open
-   in WAL mode, and Redis 7.4 and 6.2 with the append-only file and 8.0
-   without it
+   `MARIADB_DATABASE`), LinuxServer's MariaDB image (`latest`), MySQL 8.4, an
+   app that holds SQLite databases open in WAL mode, and Redis 7.4 and 6.2
+   with the append-only file and 8.0 without it
 3. sets Arkive up through its API and runs the `full` backup job
 4. restores `/config/dumps` from the snapshot through the restore API
 5. follows the database steps of the restore plan Arkive generates
@@ -21,9 +21,11 @@ back, using real database servers and a real Arkive instance:
    hash included) and `SHOW GRANTS` as on the source, log in with its
    original password and be refused what it was not granted, while root,
    the system accounts and the MariaDB healthcheck stay as the new server
-   created them. The accounts step is also run from a folder without an
-   accounts dump (what a restore holds when Arkive had no root password),
-   where it must say so and succeed. For Redis, the plan's steps run against
+   created them. In LinuxServer's image `root@localhost` has no password and
+   refuses the one from the environment, so that server covers Arkive's
+   fallback to a login without one. The accounts step is also run from a
+   folder without an accounts dump (what a restore holds when Arkive had no
+   root password), where it must say so and succeed. For Redis, the plan's steps run against
    fresh servers that already hold other data (and their own append-only
    files), and the data must survive a restart
 6. runs a restore drill and expects every database to pass
