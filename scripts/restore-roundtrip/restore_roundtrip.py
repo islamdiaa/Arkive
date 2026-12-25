@@ -10,8 +10,9 @@ against real database servers and a real Arkive instance:
 - MariaDB 11.4 and MySQL 8.4 (utf8mb4, binary BLOBs, latin1, a view, a
   trigger, a procedure, a function, an event, a second application database,
   application users with table/column/routine grants, a role with a default
-  role, a locked account and a rotated MYSQL_USER password), plus a MariaDB
-  without MARIADB_DATABASE
+  role, a locked account and a rotated MYSQL_USER password), the same on
+  LinuxServer's MariaDB image (root@localhost has no password there), plus a
+  MariaDB without MARIADB_DATABASE
 - SQLite in WAL mode held open by a running "app" (rows live only in the WAL)
 - Redis 7.4 and 6.2 with the append-only file (7.4 with a password the plan's
   steps can't use) and Redis 8.0 without it: the plan's steps go into fresh
@@ -63,7 +64,12 @@ FIXTURES_IN_DIND = "/src/scripts/restore-roundtrip/fixtures"
 
 DIND_IMAGE = "docker:29-dind"
 PG_IMAGES = {"pg16": "postgres:16", "pg17": "postgres:17"}
-MYSQL_IMAGES = {"mariadb": "mariadb:11.4", "mysql": "mysql:8.4"}
+# LinuxServer's image gives MYSQL_ROOT_PASSWORD to root@'%' only and leaves
+# root@localhost, which every client inside the container is, without a password
+# (#151). "latest" on purpose: that is what people run, and #151 began with a
+# change in a newer image.
+LSIO_KEY = "mariadb-lsio"
+MYSQL_IMAGES = {"mariadb": "mariadb:11.4", "mysql": "mysql:8.4", LSIO_KEY: "lscr.io/linuxserver/mariadb:latest"}
 NODB_KEY = "mariadb-nodb"  # MariaDB without MARIADB_DATABASE
 SQLITE_APP_IMAGE = "python:3.12-alpine"
 
@@ -83,7 +89,7 @@ WORKDIR_MARKER = ".arkive-restore-roundtrip"
 # Bootstrap users of the two Postgres clusters: pg17 deliberately does not
 # have a "postgres" role (like an Immich-style POSTGRES_USER=immich setup).
 PG_USERS = {"pg16": "postgres", "pg17": "immich"}
-MYSQL_CLIENTS = {"mariadb": "mariadb", "mysql": "mysql"}
+MYSQL_CLIENTS = {"mariadb": "mariadb", "mysql": "mysql", LSIO_KEY: "mariadb"}
 # Database column of the users-and-grants step in Arkive's restore plan.
 ACCOUNTS_STEP_LABEL = "users and grants (accounts dump)"
 
@@ -161,7 +167,7 @@ MYSQL_ACCOUNTS_SQL = (
     "GRANT SELECT ON appdb.legacy TO 'retired'@'%'; "
     "ALTER USER 'app'@'%' IDENTIFIED BY 'app-pass-rotated'; "
 )
-MYSQL_DEFAULT_ROLE_SQL = {
+MYSQL_DEFAULT_ROLE_SQL = {  # by client
     "mariadb": "SET DEFAULT ROLE photo_reader FOR 'bob'@'%'",
     "mysql": "SET DEFAULT ROLE photo_reader TO 'bob'@'%'",
 }
@@ -449,9 +455,12 @@ class Harness:
             self.wait_for(key, lambda k=key: self.mysql_ready(k), 240)
             client = MYSQL_CLIENTS[key]
             self.sh(key, f"{client} -uroot --default-character-set=utf8mb4 < /fixtures/mysql.sql",
-                    env={"MYSQL_PWD": f"{key}-root"})  # fmt: skip
-            for sql in (MYSQL_ACCOUNTS_SQL, MYSQL_DEFAULT_ROLE_SQL[key]):
-                self.dind("exec", "-e", f"MYSQL_PWD={key}-root", self.name(key), client, "-uroot", f"--execute={sql}")
+                    env={"MYSQL_PWD": self.root_password(key)})  # fmt: skip
+            for sql in (MYSQL_ACCOUNTS_SQL, MYSQL_DEFAULT_ROLE_SQL[client]):
+                self.dind(
+                    "exec", "-e", f"MYSQL_PWD={self.root_password(key)}", self.name(key), client, "-uroot",
+                    f"--execute={sql}",
+                )  # fmt: skip
         self.wait_for(NODB_KEY, lambda: self.mysql_ready(NODB_KEY), 240)
         self.sh(
             NODB_KEY,
@@ -531,7 +540,21 @@ class Harness:
     def pg_ready(self, key: str) -> bool:
         return self.sh(key, "pg_isready -q -h 127.0.0.1", check=False).returncode == 0
 
-    def mysql_ready(self, key: str, password: str | None = None) -> bool:
+    @staticmethod
+    def root_password(key: str) -> str:
+        """What root@localhost logs in with, on a source or a "-restored" server."""
+        if key.startswith(LSIO_KEY):
+            return ""
+        return "restored-root" if key.endswith("-restored") else f"{key}-root"
+
+    def mysql_ready(self, key: str) -> bool:
+        if key.startswith(LSIO_KEY):
+            # The first-start server of this image does have networking and
+            # answers root, so wait until the image says that its start is over.
+            logs = self.dind("logs", self.name(key), check=False)
+            if "[ls.io-init] done." not in logs.stdout + logs.stderr:
+                self.last_probe_error = "the image has not logged '[ls.io-init] done.' yet"
+                return False
         # TCP: the image's first-start server has no networking, so only the
         # real one answers. Socket: what the fixtures and Arkive's dumps use;
         # on a fast machine TCP can answer a moment before the socket exists.
@@ -539,7 +562,7 @@ class Harness:
             key,
             'client="$(command -v mariadb || command -v mysql)"; '
             '"$client" -uroot -h127.0.0.1 --protocol=tcp -e "select 1" && "$client" -uroot -e "select 1"',
-            env={"MYSQL_PWD": password or f"{key}-root"},
+            env={"MYSQL_PWD": self.root_password(key)},
             check=False,
         )
         self.last_probe_error = "" if result.returncode == 0 else (result.stderr or result.stdout or "").strip()
@@ -856,8 +879,9 @@ class Harness:
             "-e", f"{prefix}_DATABASE=appdb", "-e", f"{prefix}_USER=app", "-e", f"{prefix}_PASSWORD=app-pass",
             MYSQL_IMAGES[key],
         )  # fmt: skip
-        self.wait_for(scratch, lambda: self.mysql_ready(scratch_key, "restored-root"), 240)
-        system_before = self.mysql_query(scratch_key, MYSQL_SYSTEM_ACCOUNTS_SQL, "restored-root")
+        self.wait_for(scratch, lambda: self.mysql_ready(scratch_key), 240)
+        scratch_password = self.root_password(scratch_key)
+        system_before = self.mysql_query(scratch_key, MYSQL_SYSTEM_ACCOUNTS_SQL, scratch_password)
         ours = [e for e in entries if e["container_name"] == container]
         accounts = [e for e in ours if e.get("kind") == "accounts"]
         r.check(len(accounts) == 1, f"{key}: accounts dump present", str([e["file"] for e in accounts]))
@@ -887,13 +911,13 @@ class Harness:
                 f"{key}: restore plan step for {step['db_name']} runs without errors",
                 loaded.stderr.strip()[-300:],
             )
-        restored = self.mysql_fingerprint(scratch_key, "restored-root")
+        restored = self.mysql_fingerprint(scratch_key, scratch_password)
         for label, value in source.items():
             r.check(
                 restored.get(label) == value, f"{key}: {label}", f"source={value!r} restored={restored.get(label)!r}"
             )
-        source_accounts = self.mysql_accounts(key, f"{key}-root")
-        restored_accounts = self.mysql_accounts(scratch_key, "restored-root")
+        source_accounts = self.mysql_accounts(key, self.root_password(key))
+        restored_accounts = self.mysql_accounts(scratch_key, scratch_password)
         r.check(
             sorted(restored_accounts) == sorted(source_accounts),
             f"{key}: same application accounts",
@@ -912,10 +936,10 @@ class Harness:
             else:
                 r.check(ok and output == expected, f"{key}: {user} logs in and runs: {sql}", output)
         r.check(
-            self.mysql_query(scratch_key, MYSQL_SYSTEM_ACCOUNTS_SQL, "restored-root") == system_before,
+            self.mysql_query(scratch_key, MYSQL_SYSTEM_ACCOUNTS_SQL, scratch_password) == system_before,
             f"{key}: root and system accounts of the new server unchanged",
         )
-        r.check(self.mysql_ready(scratch_key, "restored-root"), f"{key}: root still logs in with the new password")
+        r.check(self.mysql_ready(scratch_key), f"{key}: root still logs in as on the new server")
         if key == "mariadb":
             health = self.dind("exec", scratch, "healthcheck.sh", "--connect", "--innodb_initialized", check=False)
             r.check(health.returncode == 0, f"{key}: image healthcheck still works", health.stderr.strip()[-200:])
@@ -1065,7 +1089,7 @@ class Harness:
         target_id, jobs = self.setup_arkive()
         print("== recording source fingerprints", flush=True)
         pg_source = {key: self.pg_fingerprint(key, user) for key, user in PG_USERS.items()}
-        mysql_source = {key: self.mysql_fingerprint(key, f"{key}-root") for key in MYSQL_IMAGES}
+        mysql_source = {key: self.mysql_fingerprint(key, self.root_password(key)) for key in MYSQL_IMAGES}
         for key in REDIS_SERVERS:
             self.write_redis(key)
         redis_source = {key: self.redis_fingerprint(key) for key in REDIS_SERVERS}

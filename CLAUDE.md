@@ -449,7 +449,8 @@ Rules that follow from this:
 
 `scripts/restore-roundtrip/restore_roundtrip.py` runs dump -> backup ->
 restore -> load (following the generated restore plan) and a drill against
-Postgres 16/17, MariaDB 11.4, MySQL 8.4 and WAL-mode SQLite (and, since
+Postgres 16/17, MariaDB 11.4, LinuxServer's MariaDB image (`latest`, no
+password for `root@localhost`), MySQL 8.4 and WAL-mode SQLite (and, since
 the guided-restore work, Redis 6.2/7.4/8.0 with and without the append-only
 file) inside a throwaway Docker-in-Docker daemon that publishes no host port
 (see its README). Its first run found:
