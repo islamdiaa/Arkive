@@ -803,3 +803,130 @@ class TestPostgresServerImages:
         assert [d.db_name for d in found["immich_postgres"].databases] == ["app", "other"]
         assert {d.container_name for d in found["immich_server"].databases} == {"immich_postgres"}
         app.exec_run.assert_not_called()
+
+
+class TestProfilePathWithSeveralMounts:
+    """A profile's SQLite path is read from the folder the app itself uses."""
+
+    @staticmethod
+    def _overseerr(tmp_path, mounts, image="sctx/overseerr:latest"):
+        """An Overseerr container; ``mounts`` is (host folder under appdata, container folder)."""
+        return _make_container(
+            "overseerr",
+            [image],
+            mounts=[
+                {
+                    "Type": "bind",
+                    "Source": str(tmp_path / "user" / "appdata" / source),
+                    "Destination": destination,
+                    "RW": True,
+                }
+                for source, destination in mounts
+            ],
+        )
+
+    @staticmethod
+    def _database(tmp_path, relative):
+        path = tmp_path / "user" / "appdata" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return str(_make_sqlite(path))
+
+    @pytest.fixture(autouse=True)
+    def _user_shares(self, mock_config, tmp_path):
+        mock_config.user_shares_path = tmp_path / "user"
+
+    @pytest.mark.parametrize("parent_first", [True, False])
+    @pytest.mark.parametrize("data_folder", ["/app/config/db", "/app/config/db/"])
+    def test_deepest_mount_wins_in_any_order(self, mock_config, tmp_path, parent_first, data_folder):
+        """An old copy in the parent folder is hidden from the app by the mount of the data folder."""
+        self._database(tmp_path, "overseerr-old/db/db.sqlite3")
+        current = self._database(tmp_path, "overseerr-db/db.sqlite3")
+        mounts = [("overseerr-old", "/app/config"), ("overseerr-db", data_folder)]
+
+        found = _scan_with_shipped_profiles(
+            mock_config, self._overseerr(tmp_path, mounts if parent_first else mounts[::-1])
+        )
+
+        assert [db.host_path for db in found["overseerr"].databases] == [current]
+        assert found["overseerr"].warnings == []
+
+    @pytest.mark.parametrize("sibling_first", [True, False])
+    def test_similarly_named_folder_does_not_match(self, mock_config, tmp_path, sibling_first):
+        """/app/conf is not a parent of /app/config/db/db.sqlite3."""
+        self._database(tmp_path, "other/ig/db/db.sqlite3")
+        current = self._database(tmp_path, "overseerr/db/db.sqlite3")
+        mounts = [("other", "/app/conf"), ("overseerr", "/app/config")]
+
+        found = _scan_with_shipped_profiles(
+            mock_config, self._overseerr(tmp_path, mounts if sibling_first else mounts[::-1])
+        )
+
+        assert [db.host_path for db in found["overseerr"].databases] == [current]
+        assert found["overseerr"].warnings == []
+
+    @pytest.mark.parametrize("parent_first", [True, False])
+    def test_hidden_copy_is_reported_instead_of_dumped(self, mock_config, tmp_path, parent_first):
+        """When Arkive cannot see the data folder, the old copy is no substitute and the run says so."""
+        hidden = self._database(tmp_path, "overseerr-old/db/db.sqlite3")
+        mounts = [("overseerr-old", "/app/config"), ("not-mapped", "/app/config/db")]
+
+        found = _scan_with_shipped_profiles(
+            mock_config, self._overseerr(tmp_path, mounts if parent_first else mounts[::-1])
+        )
+
+        assert found["overseerr"].databases == []
+        (warning,) = found["overseerr"].warnings
+        assert "/app/config/db/db.sqlite3 of overseerr is not being backed up" in warning
+        assert f"cannot see its folder {tmp_path / 'user' / 'appdata' / 'not-mapped'}. " in warning
+        assert f"{hidden} is not the file the app uses" in warning
+
+    def test_hidden_copy_is_no_warning_when_the_data_folder_has_no_database(self, mock_config, tmp_path):
+        """Arkive sees the app's folder and there is no such file: the app may use another database."""
+        self._database(tmp_path, "overseerr-old/db/db.sqlite3")
+        (tmp_path / "user" / "appdata" / "overseerr-db").mkdir()
+
+        found = _scan_with_shipped_profiles(
+            mock_config,
+            self._overseerr(tmp_path, [("overseerr-old", "/app/config"), ("overseerr-db", "/app/config/db")]),
+        )
+
+        assert found["overseerr"].databases == []
+        assert found["overseerr"].warnings == []
+
+    def test_hidden_copy_under_a_mount_without_a_host_folder(self, mock_config, tmp_path):
+        """A tmpfs mount has no source folder; the copy below it is still not the app's file."""
+        self._database(tmp_path, "overseerr-old/db/db.sqlite3")
+        container = self._overseerr(tmp_path, [("overseerr-old", "/app/config")])
+        container.attrs["Mounts"].append({"Type": "tmpfs", "Source": "", "Destination": "/app/config/db", "RW": True})
+
+        found = _scan_with_shipped_profiles(mock_config, container)
+
+        assert found["overseerr"].databases == []
+
+    def test_fallback_scan_keeps_visible_databases_beside_a_hidden_one(self, mock_config, tmp_path):
+        """Only the hidden file is left out when the mounts are scanned for a profile's app."""
+        self._database(tmp_path, "overseerr-old/db/db.sqlite3")
+        visible = self._database(tmp_path, "overseerr-old/extra.db")
+
+        found = _scan_with_shipped_profiles(
+            mock_config,
+            self._overseerr(tmp_path, [("overseerr-old", "/app/config"), ("not-mapped", "/app/config/db")]),
+        )
+
+        assert [db.host_path for db in found["overseerr"].databases] == [visible]
+        assert len(found["overseerr"].warnings) == 1
+
+    def test_app_without_a_profile_keeps_every_file_of_its_mounts(self, mock_config, tmp_path):
+        """Without a profile Arkive cannot tell which file matters, so it goes on dumping them all."""
+        old = self._database(tmp_path, "someapp-old/db/app.db")
+        current = self._database(tmp_path, "someapp-db/app.db")
+
+        found = _scan_with_shipped_profiles(
+            mock_config,
+            self._overseerr(
+                tmp_path, [("someapp-old", "/data"), ("someapp-db", "/data/db")], image="example/someapp:latest"
+            ),
+        )
+
+        assert sorted(db.host_path for db in found["overseerr"].databases) == sorted([old, current])
+        assert found["overseerr"].warnings == []

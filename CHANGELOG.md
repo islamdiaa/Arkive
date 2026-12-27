@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- For an app with a built-in profile, Arkive reads the SQLite file from the folder the app uses. When a container had two folders mapped inside each other, such as `/app/config` and `/app/config/db`, or two with similar names, such as `/app/conf` and `/app/config`, Arkive could back up a file from the wrong one and report success. If it cannot see the right folder and an old copy lies under the other one, the run is now **partial** and names both paths.
+
 ## [0.7.6] - 2026-12-24
 
 Arkive 0.7.6 fixes SQLite dumps that were recorded as good when the copy was empty or half-written. It also reports a saved job that can never run as overdue straight away.
