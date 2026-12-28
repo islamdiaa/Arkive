@@ -875,8 +875,9 @@ At the time this handoff was updated (v0.7.6):
   server it cannot log in to is `skipped`, never a failed restore (#151)
 - v0.7.3 is a patch release. Every verdict on a SQLite copy comes from `services/sqlite_checks.py`
   (the dumper, the weekly verification, the drill and through it the guided
-  restore). The image's SQLite is Debian 12's 3.40, older than what apps
-  bundle: audiobookshelf's triggers need 3.44, and 3.40 then refuses every
+  restore). The image's SQLite was Debian 12's 3.40 up to v0.7.6 and is
+  Debian 13's 3.46 since; either can be older than what apps bundle.
+  audiobookshelf's triggers need 3.44, and 3.40 then refuses every
   statement with `malformed database schema (...) - near "ORDER": syntax
   error`, which Arkive reported as a failed integrity check and so never
   backed that database up. Such a copy is checked again with SQLite's
