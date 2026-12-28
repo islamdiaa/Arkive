@@ -147,6 +147,11 @@ async def test_dump_file_helpers():
     assert dump_file_key("/config/dumps/app-db_app_20261105_020000.sql") is None
     assert dump_file_time("/config/dumps/app-db_app_20261105_020000.sql") == "2026-11-05T02:00:00Z"
     assert dump_format("/x") == ""
+    # A timestamp in the database's own name is not the dump's.
+    key = "app_app_20260101_020000.db-0123abcd"
+    assert dump_file_key(f"/config/dumps/{key}_20261105_020000.sqlite3") == key
+    assert dump_file_time(f"/config/dumps/{key}_20261105_020000.sqlite3") == "2026-11-05T02:00:00Z"
+    assert dump_format(f"/config/dumps/{key}_20261105_020000.sqlite3") == ".sqlite3"
 
 
 async def test_result_key_prefers_recorded_identity():

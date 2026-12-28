@@ -10,6 +10,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Fixed
+- SQLite databases with a date and time in their name, such as `app_20260101_020000.db` and `app_20260102_020000.db`, are all backed up. Arkive took them for dumps of one database, so the cleanup before the upload kept a single dump for the whole group and the run still said success. The first backup after the upgrade can be larger, because it has all of them.
 - For an app with a built-in profile, Arkive reads the SQLite file from the folder the app uses. When a container had two folders mapped inside each other, such as `/app/config` and `/app/config/db`, or two with similar names, such as `/app/conf` and `/app/config`, Arkive could back up a file from the wrong one and report success. If it cannot see the right folder and an old copy lies under the other one, the run is now **partial** and names both paths.
 
 ### Changed
