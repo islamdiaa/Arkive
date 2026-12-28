@@ -232,6 +232,30 @@ class DiscoveryEngine:
         return result
 
     @staticmethod
+    def _mounts_holding(container_path: str, mounts: list[dict]) -> list[dict]:
+        """The mounts whose folder holds a container path, deepest first.
+
+        The first one is where the app reads and writes the path. A file at the
+        same path in one of the others is hidden from the app by the first.
+        Compared folder by folder: ``/app/conf`` does not hold ``/app/config/x``.
+        """
+        path = os.path.normpath(container_path)
+        holding = []
+        for mount in mounts:
+            dest = os.path.normpath(mount["destination"] or ".")
+            if path == dest or path.startswith(dest.rstrip("/") + "/"):
+                holding.append((len(dest), mount))
+        return [mount for _, mount in sorted(holding, key=lambda item: item[0], reverse=True)]
+
+    @staticmethod
+    def _path_in_mount(container_path: str, mount: dict) -> str | None:
+        """Host path of a container path that ``mount`` holds (None: a mount without a host folder)."""
+        if not mount["source"]:
+            return None
+        relative = os.path.normpath(container_path)[len(os.path.normpath(mount["destination"])) :].lstrip("/")
+        return os.path.join(mount["source"], relative)
+
+    @staticmethod
     def _normalize_hint(value: str) -> str:
         """Normalize compose/container identifiers for loose matching."""
         return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
@@ -588,8 +612,14 @@ class DiscoveryEngine:
             )
         ]
 
-    def _detect_sqlite_from_mounts(self, container, mounts: list[dict]) -> list[DiscoveredDatabase]:
-        """Detect SQLite databases from bind mounts."""
+    def _detect_sqlite_from_mounts(
+        self, container, mounts: list[dict], skip_hidden: bool = False
+    ) -> list[DiscoveredDatabase]:
+        """Detect SQLite databases from bind mounts.
+
+        ``skip_hidden`` leaves out files the app cannot see because another
+        mount covers their folder.
+        """
         dbs = []
         for mount in mounts:
             if mount["type"] != "bind":
@@ -599,6 +629,11 @@ class DiscoveryEngine:
                 continue
             sqlite_files = self._scan_sqlite_files(source)
             for fpath in sqlite_files:
+                if skip_hidden:
+                    container_path = os.path.join(mount["destination"], os.path.relpath(fpath, source))
+                    holding = self._mounts_holding(container_path, mounts)
+                    if holding and holding[0] is not mount:
+                        continue
                 db_name = os.path.basename(fpath)
                 dbs.append(
                     DiscoveredDatabase(
@@ -609,6 +644,27 @@ class DiscoveryEngine:
                     )
                 )
         return dbs
+
+    def _warn_hidden_sqlite(self, container, container_path: str, mounts: list[dict]) -> None:
+        """Report a profile's database in a folder Arkive cannot see, when an old copy lies under that mount.
+
+        The copy shows that the app kept a database there, so the run must
+        not end in success without it. A folder Arkive can see and that has
+        no such file is no reason to warn: the app may use another database.
+        """
+        holding = self._mounts_holding(container_path, mounts)
+        if not holding or not holding[0]["source"] or os.path.exists(holding[0]["source"]):
+            return
+        for mount in holding[1:]:
+            hidden = self._path_in_mount(container_path, mount)
+            if hidden and os.path.isfile(hidden):
+                self._add_pg_warning(
+                    container.name,
+                    f"SQLite database {container_path} of {container.name} is not being backed up: "
+                    f"Arkive cannot see its folder {holding[0]['source']}. "
+                    f"{hidden} is not the file the app uses",
+                )
+                return
 
     def _detect_from_profile(
         self, container, profile: dict, mounts: list[dict], env: dict, all_containers: list
@@ -621,14 +677,8 @@ class DiscoveryEngine:
 
             if db_type == "sqlite":
                 container_path = db_def.get("container_path") or db_def.get("path", "")
-                # Find the host path by matching container mount destination
-                host_path = None
-                for mount in mounts:
-                    dest = mount["destination"]
-                    if container_path.startswith(dest):
-                        relative = container_path[len(dest) :].lstrip("/")
-                        host_path = os.path.join(mount["source"], relative)
-                        break
+                holding = self._mounts_holding(container_path, mounts)
+                host_path = self._path_in_mount(container_path, holding[0]) if holding else None
                 if host_path and os.path.exists(host_path):
                     dbs.append(
                         DiscoveredDatabase(
@@ -763,7 +813,9 @@ class DiscoveryEngine:
             # profile.
             scanned: list[DiscoveredDatabase] = []
             if container.status == "running" and not any(db.db_type == "sqlite" for db in dbs):
-                scanned = self._detect_sqlite_from_mounts(container, mounts)
+                scanned = self._detect_sqlite_from_mounts(container, mounts, skip_hidden=True)
+            for container_path, _ in missing_sqlite:
+                self._warn_hidden_sqlite(container, container_path, mounts)
             if scanned:
                 logger.info(
                     "Profile %s: %s not found on host; found %d SQLite database(s) by scanning the mounts of %s",

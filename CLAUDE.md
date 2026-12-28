@@ -717,6 +717,10 @@ When changing discovery behavior:
 - verify discovered results themselves
 - verify backup-time discovery persistence
 - verify status aggregation against the persisted discovery data
+- translate a container path to the host with `_mounts_holding`: the deepest
+  mount that holds the path, compared folder by folder, in whatever order
+  Docker lists them. A file at the same path under an outer mount is hidden
+  from the app; dumping it instead is a wrong backup that looks good
 
 When opening an app's SQLite file:
 - pass `sqlite3` a URI from `_sqlite_uri` (`db_dumper.py`), never the plain path:
