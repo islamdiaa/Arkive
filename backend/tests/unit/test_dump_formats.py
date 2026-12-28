@@ -1090,6 +1090,49 @@ class TestDumpPrefix:
         cleanup_dump_dir(mock_config.dump_dir, keep_last=1, max_age_days=None)
         assert len([n for n in _files(mock_config.dump_dir) if "sales" in n]) == 2
 
+    @pytest.mark.asyncio
+    async def test_databases_with_a_timestamp_in_their_name_keep_their_own_dumps(self, mock_config, tmp_path):
+        """app_20260101_020000.db and app_20260102_020000.db are two databases, not two dumps of one."""
+        folder = tmp_path / "app"
+        folder.mkdir()
+        databases = []
+        for day in ("01", "02", "03"):
+            path = folder / f"app_202601{day}_020000.db"
+            conn = sqlite3.connect(path)
+            conn.execute("CREATE TABLE t (day TEXT)")
+            conn.execute("INSERT INTO t VALUES (?)", (day,))
+            conn.commit()
+            conn.close()
+            databases.append(
+                DiscoveredDatabase(container_name="app", db_type="sqlite", db_name=path.name, host_path=str(path))
+            )
+
+        results = await DBDumper(_docker(), mock_config).dump_all(databases)
+        assert [r.status for r in results] == ["success"] * 3, [r.error for r in results]
+        cleanup_dump_dir(mock_config.dump_dir, keep_last=1, max_age_days=None)
+
+        assert [n for n in _files(mock_config.dump_dir) if n != DUMP_MANIFEST_NAME] == sorted(
+            os.path.basename(r.dump_path) for r in results
+        )
+        # The manifest carries the time of the dump, not the one in the database's name.
+        manifest = json.loads((mock_config.dump_dir / DUMP_MANIFEST_NAME).read_text())
+        assert len(manifest["dumps"]) == 3
+        assert not [d for d in manifest["dumps"] if d["created_at"].startswith("2026-01-0")]
+
+    def test_older_dump_of_a_database_with_a_timestamp_in_its_name_is_still_removed(self, tmp_path):
+        first = dump_prefix("app", "sqlite", "app_20260101_020000.db", "/x/app_20260101_020000.db")
+        second = dump_prefix("app", "sqlite", "app_20260102_020000.db", "/x/app_20260102_020000.db")
+        for name in (
+            f"{first}_20261021_100000.sqlite3",
+            f"{first}_20261022_100000.sqlite3",
+            f"{second}_20261021_100000.sqlite3",
+        ):
+            _touch(tmp_path / name)
+
+        cleanup_dump_dir(tmp_path, keep_last=1, max_age_days=None)
+
+        assert _files(tmp_path) == [f"{first}_20261022_100000.sqlite3", f"{second}_20261021_100000.sqlite3"]
+
 
 class TestPartialFiles:
     def test_dump_is_streamed_to_partial_and_renamed_when_valid(self, tmp_path):

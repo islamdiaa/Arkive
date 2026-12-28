@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- SQLite databases with a date and time in their name, such as `app_20260101_020000.db` and `app_20260102_020000.db`, are all backed up. Arkive took them for dumps of one database, so the cleanup before the upload kept a single dump for the whole group and the run still said success. The first backup after the upgrade can be larger, because it has all of them.
+
 ## [0.7.6] - 2026-12-24
 
 Arkive 0.7.6 fixes SQLite dumps that were recorded as good when the copy was empty or half-written. It also reports a saved job that can never run as overdue straight away.

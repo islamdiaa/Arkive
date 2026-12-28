@@ -113,7 +113,10 @@ _MANIFEST_INTEGRITY = {"ok", "failed", "skipped", "unverifiable"}
 _NON_DUMP_PREFIXES = ("flash_",)
 _NON_DUMP_FILES = {"arkive_self.db", DUMP_MANIFEST_NAME}
 _SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
-_DUMP_TS_PATTERN = re.compile(r"^(.+?)_(\d{8}_\d{6})\.")
+# Arkive's timestamp is the last one in the name: a database's own name can hold
+# one too (app_20260101_020000.db). Splitting there would put different databases
+# in one cleanup group, which keeps a single dump.
+_DUMP_TS_PATTERN = re.compile(r"^(.+)_(\d{8}_\d{6})\.")
 # New-style prefixes end in "-<8 hex identity hash>"; older dumps lack it.
 _HASHED_PREFIX = re.compile(r"^(?P<base>.+)-[0-9a-f]{8}$")
 _MANIFEST_TMP_PREFIX = f".{DUMP_MANIFEST_NAME}."
