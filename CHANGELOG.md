@@ -12,6 +12,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 ### Fixed
 - For an app with a built-in profile, Arkive reads the SQLite file from the folder the app uses. When a container had two folders mapped inside each other, such as `/app/config` and `/app/config/db`, or two with similar names, such as `/app/conf` and `/app/config`, Arkive could back up a file from the wrong one and report success. If it cannot see the right folder and an old copy lies under the other one, the run is now **partial** and names both paths.
 
+### Changed
+- The image is based on Debian 13 (was Debian 12), which brings SQLite 3.46.1 (was 3.40.1). Arkive can now fully check copies of databases that use newer SQL, such as Audiobookshelf's. Before, it had to skip the parts of the schema it could not read. The container's user and group IDs stay 999.
+
 ## [0.7.6] - 2026-12-24
 
 Arkive 0.7.6 fixes SQLite dumps that were recorded as good when the copy was empty or half-written. It also reports a saved job that can never run as overdue straight away.
