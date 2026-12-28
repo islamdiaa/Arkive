@@ -449,7 +449,8 @@ Rules that follow from this:
 
 `scripts/restore-roundtrip/restore_roundtrip.py` runs dump -> backup ->
 restore -> load (following the generated restore plan) and a drill against
-Postgres 16/17, MariaDB 11.4, MySQL 8.4 and WAL-mode SQLite (and, since
+Postgres 16/17, MariaDB 11.4, LinuxServer's MariaDB image (`latest`, no
+password for `root@localhost`), MySQL 8.4 and WAL-mode SQLite (and, since
 the guided-restore work, Redis 6.2/7.4/8.0 with and without the append-only
 file) inside a throwaway Docker-in-Docker daemon that publishes no host port
 (see its README). Its first run found:
@@ -716,6 +717,10 @@ When changing discovery behavior:
 - verify discovered results themselves
 - verify backup-time discovery persistence
 - verify status aggregation against the persisted discovery data
+- translate a container path to the host with `_mounts_holding`: the deepest
+  mount that holds the path, compared folder by folder, in whatever order
+  Docker lists them. A file at the same path under an outer mount is hidden
+  from the app; dumping it instead is a wrong backup that looks good
 
 When opening an app's SQLite file:
 - pass `sqlite3` a URI from `_sqlite_uri` (`db_dumper.py`), never the plain path:
@@ -875,8 +880,9 @@ At the time this handoff was updated (v0.7.6):
   server it cannot log in to is `skipped`, never a failed restore (#151)
 - v0.7.3 is a patch release. Every verdict on a SQLite copy comes from `services/sqlite_checks.py`
   (the dumper, the weekly verification, the drill and through it the guided
-  restore). The image's SQLite is Debian 12's 3.40, older than what apps
-  bundle: audiobookshelf's triggers need 3.44, and 3.40 then refuses every
+  restore). The image's SQLite was Debian 12's 3.40 up to v0.7.6 and is
+  Debian 13's 3.46 since; either can be older than what apps bundle.
+  audiobookshelf's triggers need 3.44, and 3.40 then refuses every
   statement with `malformed database schema (...) - near "ORDER": syntax
   error`, which Arkive reported as a failed integrity check and so never
   backed that database up. Such a copy is checked again with SQLite's
