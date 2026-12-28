@@ -9,6 +9,15 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-28
+
+Arkive 0.7.7 fixes two cases in which a run ended in success although the backup had the wrong copy of a SQLite database or left some databases out. The image is now based on Debian 13.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.5 and 0.7.6.
+- If an app keeps SQLite databases with a date and time in their names, start a backup after the upgrade. Older snapshots can hold a dump of only one of them.
+- A run that used to end in success can now end **partial** with the message that a SQLite database "is not being backed up". Arkive then cannot see the folder where the app keeps its database. The [troubleshooting page](https://github.com/islamdiaa/Arkive/blob/main/docs/troubleshooting.md) says how to map it.
+- A database that Arkive read from the wrong folder gets a new entry on the Databases page, because its path changes.
+
 ### Fixed
 - SQLite databases with a date and time in their name, such as `app_20260101_020000.db` and `app_20260102_020000.db`, are all backed up. Arkive took them for dumps of one database, so the cleanup before the upload kept a single dump for the whole group and the run still said success. The first backup after the upgrade can be larger, because it has all of them.
 - For an app with a built-in profile, Arkive reads the SQLite file from the folder the app uses. When a container had two folders mapped inside each other, such as `/app/config` and `/app/config/db`, or two with similar names, such as `/app/conf` and `/app/config`, Arkive could back up a file from the wrong one and report success. If it cannot see the right folder and an old copy lies under the other one, the run is now **partial** and names both paths.
@@ -390,7 +399,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...HEAD
+[0.7.7]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/islamdiaa/Arkive/compare/v0.7.3...v0.7.4
