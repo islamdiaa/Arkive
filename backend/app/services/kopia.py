@@ -156,7 +156,10 @@ class KopiaProvider:
         if options.get("readonly") is not True or options.get("enableActions") is not False:
             raise DrillRepositoryError("Kopia requires read-only access with actions disabled")
 
-        snapshots = await self._json("snapshot", "list", "--all", "--incomplete", "--show-identical", "--json")
+        # Include failed checkpoints and repeated content. Otherwise Kopia can hide the newest attempt.
+        snapshots = await self._json(
+            "snapshot", "list", "--incomplete", "--show-identical", "--json", self.settings.kopia_source
+        )
         user, rest = self.settings.kopia_source.split("@", 1)
         host, path = rest.split(":", 1)
         matches = [s for s in snapshots if s.get("source") == {"userName": user, "host": host, "path": path}]

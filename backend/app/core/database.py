@@ -389,9 +389,9 @@ MIGRATIONS: dict[int, list[str]] = {
            SELECT rowid AS sequence, * FROM restore_drills
            WHERE provider = COALESCE((SELECT value FROM settings WHERE key='restore_drill_provider'), 'restic')
            AND (provider = 'restic' OR (
-             repository_id = (SELECT value FROM settings WHERE key='kopia_repository_id')
-             AND source = (SELECT value FROM settings WHERE key='kopia_source')
-             AND export_path = (SELECT value FROM settings WHERE key='kopia_export_path')
+             repository_id = COALESCE((SELECT value FROM settings WHERE key='kopia_repository_id'), '')
+             AND source = COALESCE((SELECT value FROM settings WHERE key='kopia_source'), '')
+             AND export_path = COALESCE((SELECT value FROM settings WHERE key='kopia_export_path'), '.')
            ))""",
     ],
 }

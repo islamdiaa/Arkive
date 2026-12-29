@@ -1,7 +1,7 @@
 """Restore drills: prove database dumps restore FROM the backup repository.
 
 Weekly verification only inspects the dump files sitting on local disk. A
-drill goes further: it restores dumps out of a snapshot with restic and loads
+drill retrieves selected dumps from a repository snapshot and loads
 them into a database instance, the way a real disaster recovery would.
 
 - SQLite dumps are opened read-only and must pass ``PRAGMA integrity_check``.
@@ -747,12 +747,11 @@ def verify_sqlite_file(path: Path, report_limits: bool = False) -> tuple[str, st
                 return "failed", f"integrity_check reported: {text[:500]}"
         if tables == 0:
             return "failed", "no tables found in a non-empty database file"
+        limited_status = "limited" if report_limits else "passed"
         if unverifiable:
-            return (
-                "limited" if report_limits else "passed"
-            ), f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
+            return limited_status, f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
         if skipped_schema:
-            return ("limited" if report_limits else "passed"), (
+            return limited_status, (
                 f"integrity_check ok; {tables} tables; checked without schema entry "
                 f"{skipped_schema!r}, which needs a newer SQLite than Arkive's"
             )

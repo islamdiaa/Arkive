@@ -230,3 +230,36 @@ sys.exit(1)
     with pytest.raises(kopia.DrillRepositoryError, match="repository status failed") as failure:
         await kopia.KopiaProvider(settings, tmp_path).select_snapshot()
     assert "temporary-secret" not in str(failure.value)
+
+
+async def test_implicit_root_path_counts_for_current_history(repo):
+    cfg, objects = repo
+    async with aiosqlite.connect(cfg.db_path) as db:
+        await db.execute("DELETE FROM settings WHERE key='kopia_export_path'")
+        await db.commit()
+        for key in list(objects):
+            if key.startswith("k123/ready"):
+                objects[key.replace("k123/ready", "k123")] = objects.pop(key)
+        result = await RestoreDrillEngine(cfg).run_drill()
+        assert result["status"] == "passed"
+        assert (await latest_drill(db))["id"] == result["drill_id"]
+
+
+async def test_new_snapshot_cannot_change_selected_dump(repo):
+    cfg, objects = repo
+    provider = kopia.KopiaProvider(
+        kopia.KopiaSettings(
+            kopia_repository_id="a" * 64,
+            kopia_source="me@nas:/data",
+            kopia_export_path="ready",
+            kopia_snapshot_max_hours=24,
+            kopia_export_max_hours=24,
+        ),
+        cfg.restore_dir,
+    )
+    snapshot = await provider.select_snapshot()
+    objects["snapshots"].append(dict(objects["snapshots"][0], id="later", startTime=stamp(), rootEntry={"obj": "k999"}))
+    await provider.list_files(snapshot)
+    directory = await provider.restore_files(snapshot, ["db.sqlite"], cfg.restore_dir / "out")
+    assert (directory / "db.sqlite").read_bytes() == objects["sqlite"]
+    assert snapshot.display_id == "new"

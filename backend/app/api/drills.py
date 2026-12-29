@@ -55,7 +55,8 @@ _RESULT_COLUMNS = (
     "duration_seconds",
 )
 _SELECT_DRILLS = """
-    SELECT d.id, d.trigger, d.status, d.target_id, t.name AS target_name, d.snapshot_id, d.provider, d.repository_id, d.source, d.export_path, d.snapshot_at, d.export_run, d.export_at,
+    SELECT d.id, d.trigger, d.status, d.target_id, t.name AS target_name, d.snapshot_id,
+           d.provider, d.repository_id, d.source, d.export_path, d.snapshot_at, d.export_run, d.export_at,
            d.started_at, d.completed_at, d.duration_seconds, d.databases_tested,
            d.databases_passed, d.databases_failed, d.error_message
     FROM restore_drills d
