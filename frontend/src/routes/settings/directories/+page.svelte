@@ -1,11 +1,30 @@
 <script lang="ts">
 	import Header from '$lib/components/layout/Header.svelte';
 	import { api } from '$lib/api/client';
+	import type { DockerMountInventory } from '$lib/types';
 	import { addToast } from '$lib/stores/app';
 	import { onMount } from 'svelte';
 	import { FolderOpen, Search, Plus, Check, ShieldCheck, ShieldAlert, Shield } from 'lucide-svelte';
 	import FormInput from '$lib/components/ui/FormInput.svelte';
 	import StatusBadge from '$lib/components/shared/StatusBadge.svelte';
+
+	let inventory: DockerMountInventory | null = null;
+	let mountScanning = false;
+	let mountError = '';
+
+	async function scanDockerMounts() {
+		if (mountScanning) return;
+		mountScanning = true;
+		inventory = null;
+		mountError = '';
+		try {
+			inventory = await api.scanDockerMounts();
+		} catch (e: any) {
+			mountError = e.message || 'Docker mount discovery failed';
+		} finally {
+			mountScanning = false;
+		}
+	}
 
 	let directories: any[] = [];
 	let suggestions: any[] = [];
@@ -196,6 +215,38 @@
 					</div>
 				{/each}
 			</div>
+		{/if}
+	</div>
+
+	<!-- Docker mount inventory: deliberately read-only. -->
+	<div class="card space-y-3">
+		<div class="flex items-center justify-between gap-3">
+			<div>
+				<h3 class="font-semibold text-text">Docker Mount Discovery</h3>
+				<p class="text-xs text-text-secondary mt-1">Inventory of running and stopped containers. Discovery does not enable backups.</p>
+			</div>
+			<button on:click={scanDockerMounts} disabled={mountScanning} class="btn-primary shrink-0 disabled:opacity-50">
+				{mountScanning ? 'Scanning...' : 'Scan Docker mounts'}
+			</button>
+		</div>
+		{#if mountError}<p class="text-danger text-sm" role="alert">{mountError}</p>{/if}
+		{#if inventory}
+			<p class="text-sm text-text-secondary">{inventory.container_count} containers · {inventory.mounts.length} distinct mounts</p>
+			{#if !inventory.mapping_verified}<p class="text-sm text-text-secondary" role="status">Arkive's own container could not be identified. Host paths cannot be verified.</p>{/if}
+			{#each inventory.mounts as mount}
+				<div class="rounded-lg border border-border p-3 space-y-1">
+					<div class="flex flex-wrap justify-between gap-2">
+						<p class="text-sm font-medium text-text">{mount.volume_name || mount.source || mount.type}</p>
+						<span class="text-xs text-text-secondary">{mount.type} · {mount.status}</span>
+					</div>
+					<p class="text-xs text-text-secondary break-all">Host: {mount.source || 'Not applicable'}</p>
+					<p class="text-xs text-text-secondary break-all">Arkive: {mount.arkive_path || 'Not mapped'}</p>
+					<p class="text-xs text-text-secondary">{mount.reason}</p>
+					{#each mount.consumers as consumer}
+						<p class="text-xs text-text-secondary break-all">{consumer.container} ({consumer.status}) → {consumer.destination} ({consumer.read_only ? 'ro' : 'rw'})</p>
+					{/each}
+				</div>
+			{/each}
 		{/if}
 	</div>
 

@@ -1090,6 +1090,16 @@ export const mockApi = {
   deleteDirectory: async (_id: string) => { await delay(); return { success: true }; },
   scanDirectories: async () => { await delay(1000); return { ...DEMO_DIRECTORIES, suggestions: DEMO_DIR_SUGGESTIONS, platform: 'unraid' }; },
 
+  scanDockerMounts: async () => ({ container_count: 2, mapping_verified: true, mounts: [
+    { type: 'bind', source: '/mnt/user/appdata/example', volume_name: null,
+      arkive_path: '/mnt/user/appdata/example', status: 'accessible' as const,
+      reason: 'Root readable; contents not verified', path_kind: 'directory' as const,
+      consumers: [{ container: 'example', status: 'running', destination: '/config', read_only: false, is_arkive: false }] },
+    { type: 'volume', source: '/var/lib/docker/volumes/example/_data', volume_name: 'example',
+      arkive_path: null, status: 'unavailable' as const, reason: 'No verified mount mapping into Arkive',
+      path_kind: null, consumers: [{ container: 'other', status: 'exited', destination: '/data', read_only: false, is_arkive: false }] }
+  ] }),
+
   getLogs: async () => { await delay(); return DEMO_LOGS; },
   clearLogs: async () => { await delay(); return { success: true }; },
 

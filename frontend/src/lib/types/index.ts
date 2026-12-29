@@ -467,3 +467,18 @@ export interface SSEEvent {
   data: Record<string, unknown>;
   timestamp: string;
 }
+
+export interface DockerMountInventory {
+  container_count: number;
+  mapping_verified: boolean;
+  mounts: {
+    type: string;
+    source: string;
+    volume_name: string | null;
+    arkive_path: string | null;
+    status: 'accessible' | 'unavailable' | 'excluded';
+    reason: string;
+    path_kind: 'file' | 'directory' | null;
+    consumers: { container: string; status: string; destination: string; read_only: boolean; is_arkive: boolean }[];
+  }[];
+}

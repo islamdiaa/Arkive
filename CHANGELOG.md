@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Added
+- Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
+
 ## [0.7.8] - 2026-12-30
 
 Arkive 0.7.8 backs up Plex's library database again. 0.7.7 left it out of every backup.

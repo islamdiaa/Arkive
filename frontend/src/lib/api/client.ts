@@ -1,6 +1,6 @@
 import { mockApi } from './mock';
 import { handleUnauthorized } from './session';
-import type { DatabaseHealthResponse } from '$lib/types';
+import type { DatabaseHealthResponse, DockerMountInventory } from '$lib/types';
 
 const BASE_URL = '/api';
 
@@ -147,6 +147,7 @@ const realApi = {
 	addDirectory: (data: any) => request<any>('/directories', { method: 'POST', body: JSON.stringify(data) }),
 	updateDirectory: (id: string, data: any) => request<any>(`/directories/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
 	deleteDirectory: (id: string) => request<any>(`/directories/${id}`, { method: 'DELETE' }),
+	scanDockerMounts: () => request<DockerMountInventory>('/directories/docker-mounts'),
 	scanDirectories: () => request<any>('/directories/scan', { method: 'POST' }),
 	getLogs: (lines?: number) => request<any>(`/logs${lines ? `?lines=${lines}` : ''}`),
 	clearLogs: () => request<any>('/logs', { method: 'DELETE' }),
