@@ -297,6 +297,7 @@ export interface OffsiteStatus {
 
 // ── Backup freshness (stale backups) ──
 export interface StaleJob {
+  job_type?: string;
   job_id: string;
   job_name: string;
   last_good_at: string | null;

@@ -555,6 +555,7 @@ class BackupOrchestrator:
 
             # Step 4: Dump databases
             dump_results = []
+            published_paths: list[tuple[str, int]] = []
             skipped_dbs: list[str] = []
             if include_databases and (all_databases or excluded_dbs) and dumper:
                 await self._update_progress(run_id, "dumping_databases")
@@ -604,7 +605,7 @@ class BackupOrchestrator:
                 # Record dump results
                 async with aiosqlite.connect(self.config.db_path) as db:
                     for dr in dump_results:
-                        await db.execute(
+                        cursor = await db.execute(
                             """INSERT INTO job_run_databases
                             (run_id, container_name, db_type, db_name, dump_size_bytes, integrity_check, status,
                              host_path, error, db_key, dumped_at, shrink_flagged)
@@ -617,13 +618,17 @@ class BackupOrchestrator:
                                 dr.dump_size_bytes,
                                 dr.integrity_check,
                                 dr.status,
-                                dr.dump_path,
+                                None if export else dr.dump_path,
                                 dr.error,
                                 result_key(dr),
                                 dr.started_at,
                                 1 if dr.status == "success" and result_key(dr) in size_check.flagged else None,
                             ),
                         )
+                        if export and dr.status == "success":
+                            published_paths.append(
+                                (str(export.destination / Path(dr.dump_path).name), cursor.lastrowid)
+                            )
                     # Roles/globals dumps are recorded per run but aren't databases.
                     database_results = [d for d in dump_results if d.kind == "database"]
                     dumped = sum(1 for d in database_results if d.status == "success")
@@ -668,6 +673,9 @@ class BackupOrchestrator:
                 else:
                     status = "success"
                     message = f"Database export ready at {export.destination}"
+                    async with aiosqlite.connect(self.config.db_path) as db:
+                        await db.executemany("UPDATE job_run_databases SET host_path = ? WHERE id = ?", published_paths)
+                        await db.commit()
                 size = sum(r.dump_size_bytes for r in dump_results) if status == "success" else 0
                 return await self._complete_run(job, run_id, start_time, status, message, size, [], warnings)
 

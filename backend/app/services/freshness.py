@@ -211,6 +211,7 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
                 {
                     "job_id": job_id,
                     "job_name": name,
+                    "job_type": job_type,
                     "last_good_at": last_good_at,
                     "threshold_hours": threshold,
                     "overdue_hours": round(age_hours - threshold, 2) if overdue else None,

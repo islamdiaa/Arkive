@@ -40,7 +40,8 @@ export function formatStaleJobLine(job: StaleJob, now: Date = new Date()): strin
 		return `${job.job_name}: the scheduler cannot run its schedule${schedule} (${job.schedule_problem})`;
 	}
 	const age = relativeAge(job.last_good_at, now) ?? 'never';
-	return `${job.job_name} — last good backup ${age} (expected within ${formatHours(job.threshold_hours)})`;
+	const artifact = job.job_type === 'db_export' ? 'export' : 'backup';
+	return `${job.job_name} — last good ${artifact} ${age} (expected within ${formatHours(job.threshold_hours)})`;
 }
 
 /** Where a stale job links to: that job's run history on the Backups page. */

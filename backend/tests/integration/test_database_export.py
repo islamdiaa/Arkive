@@ -2,6 +2,7 @@
 
 import gzip
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
@@ -36,6 +37,13 @@ async def test_export_job_crud(tmp_path):
         restored = (await client.get(path, headers=headers)).json()
         assert restored["type"] == "db_export" and not restored["include_flash"]
         assert restored["export_path"].endswith(f"/exports/{resp.json()['id']}/ready")
+        changed = await client.post(
+            "/api/settings/import",
+            content=exported.content.replace(b"db_export", b"full"),
+            headers={**headers, "Content-Type": "application/x-yaml"},
+        )
+        assert changed.json()["warnings"]
+        assert (await client.get(path, headers=headers)).json()["type"] == "db_export"
         for bad in (
             {"targets": ["t"]},
             {"directories": ["/data"]},
@@ -110,6 +118,10 @@ async def test_publish_complete_set(pipeline, tmp_path, compression):
     assert not list(pipeline.config.dump_dir.iterdir())
     async with aiosqlite.connect(pipeline.config.db_path) as db:
         db.row_factory = aiosqlite.Row
+        rows = await db.execute_fetchall("SELECT host_path FROM job_run_databases")
+        assert {row[0] for row in rows} == {str(folder / e["file"]) for e in entries}
+        stale = await evaluate_freshness(db, datetime.now(UTC) + timedelta(days=3))
+        assert stale["stale_jobs"][0]["job_type"] == "db_export"
         assert not (await _first_backup(db))["done"]
         assert (await evaluate_freshness(db))["jobs"][0]["last_good_at"]
         assert not await db.execute_fetchall("SELECT * FROM job_run_targets")
@@ -145,6 +157,8 @@ async def test_missing_manifest_never_published(pipeline, tmp_path, monkeypatch)
     monkeypatch.setattr(DBDumper, "_update_manifest", AsyncMock())
     assert (await pipeline.run_backup("exp"))["status"] == "failed"
     assert not list((tmp_path / "exports/exp/ready").iterdir())
+    with sqlite3.connect(pipeline.config.db_path) as db:
+        assert not db.execute("SELECT 1 FROM job_run_databases WHERE host_path IS NOT NULL").fetchone()
 
 
 async def test_cancel_during_dump_discards_staging(pipeline, tmp_path, monkeypatch):
