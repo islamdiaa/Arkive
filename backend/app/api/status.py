@@ -144,10 +144,10 @@ async def latest_drill(db: aiosqlite.Connection) -> dict | None:
     try:
         cursor = await db.execute(
             """SELECT id, status, started_at, completed_at, databases_tested,
-                      databases_passed, databases_failed
-               FROM restore_drills
+                      databases_passed, databases_failed, provider
+               FROM current_restore_drills
                WHERE status != 'running'
-               ORDER BY started_at DESC, rowid DESC
+               ORDER BY started_at DESC, sequence DESC
                LIMIT 1"""
         )
         row = await cursor.fetchone()
@@ -155,7 +155,16 @@ async def latest_drill(db: aiosqlite.Connection) -> dict | None:
         return None
     if not row:
         return None
-    keys = ("id", "status", "started_at", "completed_at", "databases_tested", "databases_passed", "databases_failed")
+    keys = (
+        "id",
+        "status",
+        "started_at",
+        "completed_at",
+        "databases_tested",
+        "databases_passed",
+        "databases_failed",
+        "provider",
+    )
     return {key: row[i] for i, key in enumerate(keys)}
 
 
@@ -410,7 +419,7 @@ async def get_status(request: Request, db: aiosqlite.Connection = Depends(get_db
 
     # A failed restore drill means a dump in the repository did not restore.
     last_drill = await latest_drill(db)
-    if last_drill and last_drill["status"] == "failed" and overall_status == "ok":
+    if last_drill and last_drill["status"] in ("failed", "limited") and overall_status == "ok":
         overall_status = "degraded"
 
     # Storage

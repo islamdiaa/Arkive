@@ -16,6 +16,12 @@
 	} from '$lib/utils/drills';
 	import type { RestoreDrill, RestoreDrillDetail } from '$lib/types';
 
+	function ageAtStart(at: string, started: string | null) {
+		if (!started) return '';
+		const hours = (Date.parse(started) - Date.parse(at)) / 3600000;
+		return hours >= 0 ? ` · ${Number(hours.toFixed(2))}h old at start` : '';
+	}
+
 	/** How many recent drills to list. */
 	export let limit: number = 5;
 	/** Called when a drill starts or finishes, so the parent can refresh status. */
@@ -203,7 +209,7 @@
 						<span class="text-xs text-text-secondary">{drill.status === 'running' ? 'in progress' : seconds(drill.duration_seconds)}</span>
 						<span class="text-xs text-text-secondary">{drillCountsLabel(drill)}</span>
 						<span class="ml-auto text-[11px] text-text-muted">
-							{drill.trigger}{drill.target_name ? ` · ${drill.target_name}` : ''}
+							{drill.provider === 'kopia' ? 'Kopia' : 'Restic'} · {drill.trigger}{drill.target_name ? ` · ${drill.target_name}` : ''}
 						</span>
 					</button>
 					{#if expanded}
@@ -211,7 +217,18 @@
 							{#if drill.error_message}
 								<p class="mb-2 rounded border border-danger-muted bg-danger-bg px-3 py-2 text-xs text-danger">{drill.error_message}</p>
 							{/if}
-							{#if drill.snapshot_id}
+							{#if drill.provider === 'kopia'}
+								<div class="mb-2 space-y-1 text-xs text-text-secondary break-all">
+									<p>Source {drill.source} · {drill.export_path}</p>
+									<p>Repository <code>{drill.repository_id}</code></p>
+									{#if drill.snapshot_id}
+										<p>Snapshot <code>{drill.snapshot_id}</code>{#if drill.snapshot_at} · {formatDate(drill.snapshot_at)}{ageAtStart(drill.snapshot_at, drill.started_at)}{/if}</p>
+									{/if}
+									{#if drill.export_run}
+										<p>Export <code>{drill.export_run}</code>{#if drill.export_at} · {formatDate(drill.export_at)}{ageAtStart(drill.export_at, drill.started_at)}{/if}</p>
+									{/if}
+								</div>
+							{:else if drill.snapshot_id}
 								<p class="mb-2 text-[11px] text-text-muted">Snapshot <span class="font-mono">{drill.snapshot_id.slice(0, 8)}</span>{drill.started_at ? ` · started ${formatDate(drill.started_at)}` : ''}</p>
 							{/if}
 							{#if detailLoadingId === drill.id && !details[drill.id]}

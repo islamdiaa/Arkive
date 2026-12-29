@@ -26,6 +26,25 @@
   let logLevel = 'INFO';
   let dumpCompression = 'none';
   let backupTimeoutMinutes: number | string = 60;
+  let provider = 'restic';
+  let kopia = {
+    kopia_repository_id: '', kopia_source: '', kopia_export_path: '.',
+    kopia_snapshot_max_hours: 24, kopia_export_max_hours: 24,
+  };
+  let testingKopia = false;
+
+  async function testKopia() {
+    testingKopia = true;
+    try {
+      const result = await api.post<{ snapshot_id: string; export_run: string }>('/drills/test-kopia', kopia);
+      addToast({ type: 'success', message: `Kopia snapshot ${result.snapshot_id.slice(0, 8)} contains export ${result.export_run}. No databases downloaded.` });
+    } catch (e: any) {
+      addToast({ type: 'error', message: e.message || 'Could not check Kopia' });
+    } finally {
+      testingKopia = false;
+    }
+  }
+
   let drillEnabled = true;
   let drillSchedule = '0 7 * * 0';
   let drillMaxDatabases: number | string = 3;
@@ -41,12 +60,12 @@
   function snapshot(): string {
     return JSON.stringify({
       serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
-      dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
+      dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb, provider, kopia,
     });
   }
   $: currentValues = JSON.stringify({
     serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
-    dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
+    dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb, provider, kopia,
   });
   $: isDirty = !loading && originalValues !== currentValues;
 
@@ -79,6 +98,14 @@
       logLevel = data.log_level || 'INFO';
       dumpCompression = data.dump_compression === 'gzip' ? 'gzip' : 'none';
       backupTimeoutMinutes = data.backup_timeout_minutes ?? 60;
+      provider = data.restore_drill_provider || 'restic';
+      kopia = {
+        kopia_repository_id: data.kopia_repository_id || '',
+        kopia_source: data.kopia_source || '',
+        kopia_export_path: data.kopia_export_path || '.',
+        kopia_snapshot_max_hours: Number(data.kopia_snapshot_max_hours) || 24,
+        kopia_export_max_hours: Number(data.kopia_export_max_hours) || 24,
+      };
       drillEnabled = data.restore_drill_enabled !== false && data.restore_drill_enabled !== 'false';
       drillSchedule = data.restore_drill_schedule || '0 7 * * 0';
       drillMaxDatabases = Number(data.restore_drill_max_databases) || 3;
@@ -104,6 +131,8 @@
       log_level: logLevel,
       dump_compression: dumpCompression,
       backup_timeout_minutes: backupTimeoutMinutes === '' ? NaN : Number(backupTimeoutMinutes),
+      restore_drill_provider: provider,
+      ...(provider === 'kopia' ? kopia : {}),
       restore_drill_enabled: drillEnabled,
       restore_drill_schedule: drillSchedule.trim(),
       // Empty number inputs become 0/NaN here so validation rejects them.
@@ -232,6 +261,33 @@
         <p class="text-sm text-text-secondary">
           A drill restores recent database dumps from the latest snapshot and loads them into a temporary, network-isolated copy of each database's own container image to prove they restore. Results appear on the dashboard, and a failed drill sends a “Restore drill failed” notification.
         </p>
+        <FormSelect
+          id="restore-drill-provider"
+          label="Recovery provider"
+          bind:value={provider}
+          options={[{ value: 'restic', label: 'Restic storage targets' }, { value: 'kopia', label: 'Kopia (read-only)' }]}
+        />
+        {#if provider === 'kopia'}
+          <p class="text-xs text-text-secondary">
+            Mount the Kopia CLI, repository config and password file in Arkive. Use a trusted repository.
+            Arkive reads the newest snapshot for this exact source and never falls back to another copy.
+          </p>
+          <FormInput id="kopia-repository" label="Repository ID" bind:value={kopia.kopia_repository_id}
+            hint="Copy uniqueIDHex from kopia repository status --json" error={errors.kopia_repository_id} />
+          <FormInput id="kopia-source" label="Snapshot source" bind:value={kopia.kopia_source}
+            hint="For example, user@host:/data" error={errors.kopia_source} />
+          <FormInput id="kopia-exports" label="Export directory" bind:value={kopia.kopia_export_path}
+            hint="Relative path to the job’s ready directory. Use . for the snapshot root." error={errors.kopia_export_path} />
+          <div class="grid gap-4 sm:grid-cols-2">
+            <FormInput id="kopia-snapshot-age" label="Max snapshot age (hours)" type="number"
+              bind:value={kopia.kopia_snapshot_max_hours} error={errors.kopia_snapshot_max_hours} />
+            <FormInput id="kopia-export-age" label="Max export age (hours)" type="number"
+              bind:value={kopia.kopia_export_max_hours} error={errors.kopia_export_max_hours} />
+          </div>
+          <button type="button" class="btn-secondary btn-sm" disabled={testingKopia} on:click={testKopia}>
+            {testingKopia ? 'Checking snapshot…' : 'Test connection'}
+          </button>
+        {/if}
         <FormToggle
           id="restore-drill-enabled"
           checked={drillEnabled}

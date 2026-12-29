@@ -14,6 +14,12 @@ DEFAULTS: dict[str, str] = {
     "heartbeat_url": "",
     "stale_backup_hours": "0",  # 0 = derive from each job's schedule
     "dump_compression": "none",  # none | gzip
+    "restore_drill_provider": "restic",
+    "kopia_repository_id": "",
+    "kopia_source": "",
+    "kopia_export_path": ".",
+    "kopia_snapshot_max_hours": "24",
+    "kopia_export_max_hours": "24",
     "restore_drill_enabled": "true",
     "restore_drill_schedule": "0 7 * * 0",
     "restore_drill_max_databases": "3",

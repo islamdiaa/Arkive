@@ -52,6 +52,8 @@ export function drillSummary(drill: DatabaseDrillResult | null | undefined): Dri
 	if (!drill) return { label: 'Never drilled', tone: 'muted', title: 'No restore drill has tested this database yet' };
 	const detail = drill.detail || '';
 	switch (drill.status) {
+		case 'limited':
+			return { label: 'Limited verification', tone: 'muted', title: detail };
 		case 'passed':
 			return { label: 'Passed', tone: 'success', title: detail || 'The dump restored into a fresh instance' };
 		case 'failed':

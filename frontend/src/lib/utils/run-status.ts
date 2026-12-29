@@ -66,7 +66,7 @@ export function dashboardHealth(status: Record<string, any> | null | undefined):
 	const raw = status.health ?? (status.status === 'ok' ? 'healthy' : status.status);
 	let health = typeof raw === 'string' && raw ? raw : 'unknown';
 	if (status.backup_freshness?.stale) return 'error';
-	if (status.last_drill?.status === 'failed' && health === 'healthy') health = 'degraded';
+	if (['failed', 'limited'].includes(status.last_drill?.status ?? '') && health === 'healthy') health = 'degraded';
 	return health;
 }
 

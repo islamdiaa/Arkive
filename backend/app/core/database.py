@@ -376,6 +376,24 @@ MIGRATIONS: dict[int, list[str]] = {
     9: [
         "ALTER TABLE job_run_targets ADD COLUMN stats TEXT",
     ],
+    10: [
+        "ALTER TABLE restore_drills ADD COLUMN provider TEXT NOT NULL DEFAULT 'restic'",
+        "ALTER TABLE restore_drills ADD COLUMN repository_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE restore_drills ADD COLUMN source TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE restore_drills ADD COLUMN export_path TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE restore_drills ADD COLUMN snapshot_at TEXT",
+        "ALTER TABLE restore_drills ADD COLUMN export_run TEXT",
+        "ALTER TABLE restore_drills ADD COLUMN export_at TEXT",
+        # History remains browsable across providers. Only the selected source counts as current evidence.
+        """CREATE VIEW current_restore_drills AS
+           SELECT rowid AS sequence, * FROM restore_drills
+           WHERE provider = COALESCE((SELECT value FROM settings WHERE key='restore_drill_provider'), 'restic')
+           AND (provider = 'restic' OR (
+             repository_id = (SELECT value FROM settings WHERE key='kopia_repository_id')
+             AND source = (SELECT value FROM settings WHERE key='kopia_source')
+             AND export_path = (SELECT value FROM settings WHERE key='kopia_export_path')
+           ))""",
+    ],
 }
 
 

@@ -43,9 +43,10 @@ from app.core.activity import log_activity
 from app.core.config import ArkiveConfig
 from app.services import sqlite_checks
 from app.services.db_dumper import dump_prefix, mysql_login_refused
+from app.services.kopia import KopiaProvider, KopiaSettings, scratch_root
 from app.services.lock_manager import BackupLockManager
 from app.services.mysql_accounts import ACCOUNTS_DB_NAME, ACCOUNTS_KIND
-from app.services.settings_store import get_int_setting
+from app.services.settings_store import DEFAULTS, get_int_setting
 from app.services.snapshot_provider import DUMP_MANIFEST_NAME as DUMP_MANIFEST_NAME
 from app.services.snapshot_provider import MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
 from app.services.snapshot_provider import (
@@ -430,6 +431,17 @@ class DrillOutcome:
     target_name: str | None = None
     snapshot_id: str | None = None
     results: list[DrillResult] = field(default_factory=list)
+    provider: str = "restic"
+    repository_id: str = ""
+    source: str = ""
+    export_path: str = ""
+    snapshot_at: str | None = None
+    export_run: str | None = None
+    export_at: str | None = None
+
+    @property
+    def scope(self) -> tuple[str, str, str, str]:
+        return self.provider, self.repository_id, self.source, self.export_path
 
     def skip(self, reason: str) -> DrillOutcome:
         self.status = "skipped"
@@ -438,7 +450,7 @@ class DrillOutcome:
 
     @property
     def tested(self) -> list[DrillResult]:
-        return [r for r in self.results if r.status in ("passed", "failed")]
+        return [r for r in self.results if r.status in ("passed", "failed", "limited")]
 
     @property
     def passed(self) -> int:
@@ -687,7 +699,7 @@ def select_candidates(
 # ---------------------------------------------------------------------------
 
 
-def verify_sqlite_file(path: Path) -> tuple[str, str]:
+def verify_sqlite_file(path: Path, report_limits: bool = False) -> tuple[str, str]:
     """Open a restored SQLite file read-only and check it. Returns (status, detail)."""
     try:
         size = path.stat().st_size
@@ -736,9 +748,11 @@ def verify_sqlite_file(path: Path) -> tuple[str, str]:
         if tables == 0:
             return "failed", "no tables found in a non-empty database file"
         if unverifiable:
-            return "passed", f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
+            return (
+                "limited" if report_limits else "passed"
+            ), f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
         if skipped_schema:
-            return "passed", (
+            return ("limited" if report_limits else "passed"), (
                 f"integrity_check ok; {tables} tables; checked without schema entry "
                 f"{skipped_schema!r}, which needs a newer SQLite than Arkive's"
             )
@@ -949,18 +963,18 @@ class RestoreDrillEngine:
 
     async def start_drill(self, trigger: str = "manual") -> str:
         """Create the drill row and run it in the background. Returns the drill id."""
-        drill_id = await self._claim(trigger)
-        self._task = asyncio.create_task(self._execute(drill_id, trigger))
+        drill_id, settings, outcome = await self._claim(trigger)
+        self._task = asyncio.create_task(self._execute(drill_id, trigger, settings, outcome))
         return drill_id
 
     async def run_drill(self, trigger: str = "scheduled") -> dict:
         """Run a drill to completion (scheduler path)."""
         try:
-            drill_id = await self._claim(trigger)
+            drill_id, settings, outcome = await self._claim(trigger)
         except DrillAlreadyRunningError:
             logger.info("Restore drill already running; %s run skipped", trigger)
             return {"status": "skipped", "reason": "already_running"}
-        return await self._execute(drill_id, trigger)
+        return await self._execute(drill_id, trigger, settings, outcome)
 
     async def recover_after_restart(self) -> None:
         """Startup: fail drills left 'running' by a crash and delete their scratch dirs."""
@@ -993,34 +1007,67 @@ class RestoreDrillEngine:
 
     # ---- orchestration ----
 
-    async def _claim(self, trigger: str) -> str:
+    async def _claim(self, trigger: str) -> tuple[str, dict, DrillOutcome]:
         if self._current_drill_id is not None:
             raise DrillAlreadyRunningError("A restore drill is already running")
         drill_id = uuid.uuid4().hex
         self._current_drill_id = drill_id  # set before the first await: no double start
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
+                cursor = await db.execute(
+                    "SELECT key, value FROM settings WHERE key = 'restore_drill_provider' OR key GLOB 'kopia_*'"
+                )
+                settings = {**DEFAULTS, **dict(await cursor.fetchall())}
+                outcome = DrillOutcome(provider=settings["restore_drill_provider"])
+                if outcome.provider == "kopia":
+                    outcome.repository_id = settings["kopia_repository_id"]
+                    outcome.source = outcome.target_name = settings["kopia_source"]
+                    outcome.export_path = settings["kopia_export_path"]
                 await db.execute(
-                    "INSERT INTO restore_drills (id, trigger, status, started_at) VALUES (?, ?, 'running', ?)",
-                    (drill_id, trigger, _now()),
+                    """INSERT INTO restore_drills (id, trigger, status, started_at, provider, repository_id, source, export_path)
+                       VALUES (?, ?, 'running', ?, ?, ?, ?, ?)""",
+                    (drill_id, trigger, _now(), *outcome.scope),
                 )
                 await db.commit()
         except Exception:
             self._current_drill_id = None
             raise
-        return drill_id
+        return drill_id, settings, outcome
 
-    async def _execute(self, drill_id: str, trigger: str) -> dict:
+    async def _execute(self, drill_id: str, trigger: str, settings: dict, outcome: DrillOutcome) -> dict:
         started = time.monotonic()
-        drill_dir = Path(self.config.restore_dir) / f"{DRILL_DIR_PREFIX}{drill_id}"
-        outcome = DrillOutcome()
+        root = scratch_root() if outcome.provider == "kopia" else Path(self.config.restore_dir)
+        drill_dir = root / f"{DRILL_DIR_PREFIX}{drill_id}"
         created_dir = False
         try:
             await self._publish("drill:started", {"drill_id": drill_id})
             logger.info("Restore drill %s started (%s)", drill_id, trigger)
             await asyncio.to_thread(self._create_drill_dir, drill_dir, drill_id)
             created_dir = True
-            outcome = await self._perform(drill_id, drill_dir)
+            provider = self.provider
+            if outcome.provider == "kopia":
+                try:
+                    provider = KopiaProvider(KopiaSettings.model_validate(settings), drill_dir)
+                except ValueError:
+                    raise DrillRepositoryError("Invalid Kopia recovery settings") from None
+            elif outcome.provider != "restic":
+                raise DrillRepositoryError("Unknown recovery provider")
+            try:
+                await self._perform(drill_id, drill_dir, outcome, provider)
+            finally:
+                if isinstance(provider, KopiaProvider):
+                    outcome.snapshot_id = provider.snapshot_id
+                    outcome.snapshot_at = provider.snapshot_at
+                    outcome.export_run = provider.export_run
+                    outcome.export_at = provider.export_at
+        except DrillRepositoryError as exc:
+            outcome.status = "failed"
+            outcome.error_message = redact_credentials(str(exc))[:1000]
+        except asyncio.CancelledError:
+            outcome.status = "failed"
+            outcome.error_message = "Interrupted restore drill"
+            await self._persist(drill_id, outcome, int(time.monotonic() - started))
+            raise
         except Exception as exc:
             logger.exception("Restore drill %s aborted", drill_id)
             outcome.status = "failed"
@@ -1045,7 +1092,7 @@ class RestoreDrillEngine:
         await self._persist(drill_id, outcome, duration)
         await self._record_activity(drill_id, outcome, duration)
         await self._publish("drill:completed", summary)
-        if outcome.status == "failed":
+        if outcome.status in ("failed", "limited"):
             await self._notify_failure(outcome)
         logger.info(
             "Restore drill %s finished: %s (%d passed, %d failed, %ds)",
@@ -1057,29 +1104,27 @@ class RestoreDrillEngine:
         )
         return {**summary, "error_message": outcome.error_message}
 
-    async def _perform(self, drill_id: str, drill_dir: Path) -> DrillOutcome:
-        outcome = DrillOutcome()
+    async def _perform(
+        self, drill_id: str, drill_dir: Path, outcome: DrillOutcome, provider: SnapshotProvider | None
+    ) -> DrillOutcome:
         async with aiosqlite.connect(self.config.db_path) as db:
             max_databases = await get_int_setting(db, "restore_drill_max_databases", minimum=1)
             max_dump_mb = await get_int_setting(db, "restore_drill_max_dump_mb", minimum=1)
 
-        if self.provider is None:
+        if provider is None:
             return outcome.skip("backup engine not available")
         if not await self._wait_until_idle():
             return outcome.skip("a backup or restore was still running; drill postponed")
 
-        provider = self.provider
         try:
             snapshot = await provider.select_snapshot()
             outcome.target_id = snapshot.target.get("id")
-            outcome.target_name = snapshot.target.get("name") or outcome.target_id
+            outcome.target_name = snapshot.target.get("name") or outcome.target_id or outcome.source
             short_id = outcome.snapshot_id = snapshot.display_id
             files = await provider.list_files(snapshot)
             manifest = await provider.read_manifest(snapshot, drill_dir) if DUMP_MANIFEST_NAME in files else None
         except NoDrillSnapshot as exc:
             return outcome.skip(str(exc))
-        except DrillRepositoryError as exc:
-            return self._repository_failure(outcome, exc)
         if manifest is not None:
             candidates = candidates_from_manifest(manifest, files)
         else:
@@ -1088,7 +1133,7 @@ class RestoreDrillEngine:
         if not candidates:
             return outcome.skip(f"snapshot {short_id} contains no database dumps")
 
-        history = await self._drill_history()
+        history = await self._drill_history(outcome.scope)
         chosen, excluded = select_candidates(candidates, history, max_databases, max_dump_mb * MIB)
         outcome.results.extend(DrillResult.for_candidate(c, status, reason) for c, status, reason in excluded)
 
@@ -1098,9 +1143,12 @@ class RestoreDrillEngine:
             for c in candidates
             if c.kind == "globals" and c.db_type == "postgres" and c.in_snapshot and c.container_name
         }
-        host_restore_dir = await self._resolve_host_restore_dir() if chosen else None
+        host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent) if chosen else None
         for index, cand in enumerate(chosen):
             roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
+            if outcome.provider == "kopia" and roles and roles.size_bytes > max_dump_mb * MIB:
+                outcome.results.append(DrillResult.for_candidate(cand, "skipped", "roles dump exceeds the size limit"))
+                continue
             result = await self._drill_one(
                 drill_id, index, cand, provider, snapshot, drill_dir, host_restore_dir, roles=roles
             )
@@ -1112,6 +1160,9 @@ class RestoreDrillEngine:
                 f"{r.container_name}/{r.db_name or r.dump_file}" for r in outcome.results if r.status == "failed"
             )
             outcome.error_message = f"{outcome.failed} database(s) did not restore: {names}"[:1000]
+        elif any(r.status == "limited" for r in outcome.results):
+            outcome.status = "limited"
+            outcome.error_message = "Restored with limited SQLite verification. See database details."
         elif outcome.passed:
             outcome.status = "passed"
         elif not chosen:
@@ -1132,15 +1183,9 @@ class RestoreDrillEngine:
         return outcome
 
     @staticmethod
-    def _repository_failure(outcome: DrillOutcome, exc: Exception) -> DrillOutcome:
-        outcome.status = "failed"
-        outcome.error_message = redact_credentials(str(exc))[:1000]
-        return outcome
-
-    @staticmethod
     def _create_drill_dir(drill_dir: Path, drill_id: str) -> None:
-        drill_dir.parent.mkdir(parents=True, exist_ok=True)
-        drill_dir.mkdir()  # never adopt an existing directory
+        drill_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        drill_dir.mkdir(mode=0o700)  # never adopt an existing directory
         (drill_dir / DRILL_MARKER).write_text(drill_id)
 
     async def _drill_one(
@@ -1162,8 +1207,7 @@ class RestoreDrillEngine:
             needed = cand.size_bytes + (roles.size_bytes if roles else 0) + self.min_free_bytes
             if free < needed:
                 raise DrillSkip(
-                    f"not enough free space in {self.config.restore_dir} "
-                    f"({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
+                    f"not enough free space in {work.parent.parent} ({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
                 )
             files = [cand.file] + ([roles.file] if roles else [])
             directory = await provider.restore_files(snapshot, files, work / "restore")
@@ -1176,7 +1220,9 @@ class RestoreDrillEngine:
                 if not await asyncio.to_thread(restored_roles.is_file):
                     raise DrillFailure(f"roles dump {roles.file} missing after restore")
             if cand.db_type == "sqlite":
-                status, detail = await asyncio.to_thread(verify_sqlite_file, restored)
+                status, detail = await asyncio.to_thread(
+                    verify_sqlite_file, restored, isinstance(provider, KopiaProvider)
+                )
             else:
                 status, detail = await asyncio.to_thread(
                     self._drill_sql_blocking,
@@ -1236,17 +1282,17 @@ class RestoreDrillEngine:
         free = shutil.disk_usage(work).free
         if free < needed:
             raise DrillSkip(
-                f"not enough free space in {self.config.restore_dir} to load the dump "
+                f"not enough free space in {work.parent.parent} to load the dump "
                 f"({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
             )
 
         host_work = None
         if host_restore_dir:
-            host_work = os.path.join(host_restore_dir, os.path.relpath(work, self.config.restore_dir))
+            host_work = os.path.join(host_restore_dir, os.path.relpath(work, work.parent.parent))
         elif prepared.size_bytes > NO_HOST_PATH_MAX_BYTES:
             raise DrillSkip(
                 f"dump is {_mb(prepared.size_bytes)} MB and the host path of "
-                f"{self.config.restore_dir} could not be resolved; without it only dumps under "
+                f"{work.parent.parent} could not be resolved; without it only dumps under "
                 f"{NO_HOST_PATH_MAX_BYTES // MIB} MB are drilled (they would load into Docker's own storage)"
             )
 
@@ -1711,7 +1757,10 @@ class RestoreDrillEngine:
     # ---- startup sweep helpers ----
 
     def _remove_stale_dirs(self) -> None:
-        root = Path(self.config.restore_dir)
+        for root in (Path(self.config.restore_dir), scratch_root()):
+            self._sweep_root(root)
+
+    def _sweep_root(self, root: Path) -> None:
         if not root.is_dir():
             return
         for entry in root.iterdir():
@@ -1792,15 +1841,17 @@ class RestoreDrillEngine:
             logger.warning("Drill: could not read database history: %s", exc)
         return known, images
 
-    async def _drill_history(self) -> dict[tuple[str, str], tuple[str, str]]:
+    async def _drill_history(self, scope: tuple[str, str, str, str]) -> dict[tuple[str, str], tuple[str, str]]:
         history: dict[tuple[str, str], tuple[str, str]] = {}
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
                 cursor = await db.execute(
                     """SELECT r.container_name, COALESCE(r.db_name, ''), r.status, d.started_at
                        FROM restore_drill_results r JOIN restore_drills d ON d.id = r.drill_id
-                       WHERE r.status IN ('passed', 'failed')
-                       ORDER BY d.started_at, r.id"""
+                       WHERE r.status IN ('passed', 'failed', 'limited')
+                       AND (d.provider, d.repository_id, d.source, d.export_path) = (?, ?, ?, ?)
+                       ORDER BY d.started_at, r.id""",
+                    scope,
                 )
                 for container, db_name, status, started_at in await cursor.fetchall():
                     history[(container, db_name)] = (started_at or "", status)
@@ -1808,8 +1859,8 @@ class RestoreDrillEngine:
             logger.warning("Drill: could not read drill history: %s", exc)
         return history
 
-    async def _resolve_host_restore_dir(self) -> str | None:
-        restore_dir = str(self.config.restore_dir)
+    async def _resolve_host_restore_dir(self, root: Path) -> str | None:
+        restore_dir = str(root)
         if not running_in_container():
             return restore_dir
         if self.docker_client is None:
@@ -1831,7 +1882,7 @@ class RestoreDrillEngine:
                     """UPDATE restore_drills
                        SET status = ?, target_id = ?, snapshot_id = ?, completed_at = ?,
                            duration_seconds = ?, databases_tested = ?, databases_passed = ?,
-                           databases_failed = ?, error_message = ?
+                           databases_failed = ?, error_message = ?, snapshot_at = ?, export_run = ?, export_at = ?
                        WHERE id = ?""",
                     (
                         outcome.status,
@@ -1843,6 +1894,9 @@ class RestoreDrillEngine:
                         outcome.passed,
                         outcome.failed,
                         outcome.error_message,
+                        outcome.snapshot_at,
+                        outcome.export_run,
+                        outcome.export_at,
                         drill_id,
                     ),
                 )
@@ -1881,9 +1935,16 @@ class RestoreDrillEngine:
         else:
             message = f"Restore drill skipped: {outcome.error_message or 'nothing to test'}"
             severity = "warning"
+        if outcome.status == "limited":
+            message = outcome.error_message
+        if outcome.provider == "kopia":
+            message = f"Kopia {outcome.source}: {message}"
         details = {
             "drill_id": drill_id,
             "status": outcome.status,
+            "provider": outcome.provider,
+            "source": outcome.source,
+            "export_run": outcome.export_run,
             "target_id": outcome.target_id,
             "snapshot_id": outcome.snapshot_id,
             "duration_seconds": duration,
@@ -1922,9 +1983,16 @@ class RestoreDrillEngine:
             body += "\n" + "\n".join(lines)
         elif outcome.error_message:
             body = outcome.error_message
+        limited = outcome.status == "limited"
+        if outcome.provider == "kopia":
+            body = f"Kopia {outcome.source} (snapshot {outcome.snapshot_id or 'unavailable'}, export {outcome.export_run or 'unavailable'})\n{body}"
         try:
             await self.notifier.send(
-                "drill.failed", "Restore Drill Failed", body, severity="error", dedupe_key="restore_drill"
+                "drill.failed",
+                "Restore Drill Limited" if limited else "Restore Drill Failed",
+                body,
+                severity="warning" if limited else "error",
+                dedupe_key="restore_drill" if outcome.provider == "restic" else "restore_drill_kopia",
             )
         except Exception as exc:
             logger.warning("Failed to send restore drill notification: %s", exc)

@@ -838,7 +838,7 @@ class ArkiveScheduler:
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
                 cursor = await db.execute(
-                    "SELECT status, error_message FROM restore_drills "
+                    "SELECT status, error_message FROM current_restore_drills "
                     "WHERE status != 'running' ORDER BY started_at DESC LIMIT ?",
                     (self.drill_skip_alert_threshold,),
                 )

@@ -106,3 +106,20 @@ describe('RestoreDrillsPanel', () => {
 		expect(button).toBeDisabled();
 	});
 });
+
+it('identifies a limited Kopia restore and both recovery timestamps', async () => {
+	const drill = {
+		...failedDrill, provider: 'kopia', status: 'limited', source: 'user@nas:/data',
+		export_run: 'fa123abc', export_path: 'ready', repository_id: 'repo-id',
+		snapshot_at: '2026-08-21T12:00:00Z', export_at: '2026-08-21T11:00:00Z',
+		started_at: '2026-08-21T14:00:00Z', target_name: null,
+	};
+	listDrills.mockResolvedValue({ items: [drill], total: 1 });
+	getDrill.mockResolvedValue({ ...drill, results: [] });
+	render(RestoreDrillsPanel);
+	await fireEvent.click((await screen.findByText(/Kopia/)).closest('button')!);
+	expect(screen.getByText(/user@nas:/)).toBeInTheDocument();
+	expect(screen.getByText(/fa123abc/)).toBeInTheDocument();
+	expect(screen.getByText(/2h old/)).toBeInTheDocument();
+	expect(screen.getByText(/3h old/)).toBeInTheDocument();
+});

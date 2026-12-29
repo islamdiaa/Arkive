@@ -186,10 +186,10 @@ async def _nothing_to_drill(db: aiosqlite.Connection) -> str | None:
     """
     try:
         cursor = await db.execute(
-            """SELECT error_message FROM restore_drills d
+            """SELECT error_message FROM current_restore_drills d
                WHERE status = 'skipped'
                  AND EXISTS (SELECT 1 FROM restore_drill_results r WHERE r.drill_id = d.id)
-               ORDER BY started_at DESC, rowid DESC LIMIT 1"""
+               ORDER BY started_at DESC, sequence DESC LIMIT 1"""
         )
         row = await cursor.fetchone()
     except _DB_ERRORS:
@@ -202,8 +202,8 @@ async def _restore_test_by_drill(db: aiosqlite.Connection) -> dict:
     try:
         cursor = await db.execute(
             """SELECT status, completed_at, started_at, databases_tested, databases_passed, error_message
-               FROM restore_drills WHERE status IN ('passed', 'failed')
-               ORDER BY started_at DESC, rowid DESC LIMIT 1"""
+               FROM current_restore_drills WHERE status IN ('passed', 'failed', 'limited')
+               ORDER BY started_at DESC, sequence DESC LIMIT 1"""
         )
         decisive = await cursor.fetchone()
         if decisive and decisive[0] == "passed":
@@ -215,7 +215,7 @@ async def _restore_test_by_drill(db: aiosqlite.Connection) -> dict:
                 completed_at or started_at,
                 method="drill",
             )
-        cursor = await db.execute("SELECT 1 FROM restore_drills WHERE status = 'running' LIMIT 1")
+        cursor = await db.execute("SELECT 1 FROM current_restore_drills WHERE status = 'running' LIMIT 1")
         if await cursor.fetchone():
             return _step("restore_test", RUNNING, "A restore drill is running now.", method="drill")
         if decisive:
@@ -226,8 +226,8 @@ async def _restore_test_by_drill(db: aiosqlite.Connection) -> dict:
                 method="drill",
             )
         cursor = await db.execute(
-            """SELECT error_message FROM restore_drills WHERE status = 'skipped'
-               ORDER BY started_at DESC, rowid DESC LIMIT 1"""
+            """SELECT error_message FROM current_restore_drills WHERE status = 'skipped'
+               ORDER BY started_at DESC, sequence DESC LIMIT 1"""
         )
         skipped = await cursor.fetchone()
     except _DB_ERRORS:
@@ -315,6 +315,8 @@ async def _recovery_kit(db: aiosqlite.Connection) -> dict:
 
 async def _restore_test(db: aiosqlite.Connection) -> dict:
     """A passed drill when a drill can test something here, else a file restore test."""
+    if await get_setting(db, "restore_drill_provider") == "kopia":
+        return await _restore_test_by_drill(db)
     if not await _has_drillable_databases(db):
         return await _restore_test_by_verification(db)
     step = await _restore_test_by_drill(db)

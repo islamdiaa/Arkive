@@ -97,6 +97,13 @@ async def test_list_and_detail(client):
         "target_id",
         "target_name",
         "snapshot_id",
+        "provider",
+        "repository_id",
+        "source",
+        "export_path",
+        "snapshot_at",
+        "export_run",
+        "export_at",
         "started_at",
         "completed_at",
         "duration_seconds",
@@ -198,6 +205,7 @@ async def test_status_reports_last_drill_and_degrades_on_failure(client, monkeyp
     body = (await client.get("/api/status", headers=headers)).json()
     assert body["last_drill"] == {
         "id": "d-new",
+        "provider": "restic",
         "status": "failed",
         "started_at": "2026-10-18T07:00:00Z",
         "completed_at": "2026-10-18T07:03:00Z",
@@ -217,3 +225,27 @@ async def test_status_reports_last_drill_and_degrades_on_failure(client, monkeyp
     # Unauthenticated callers get the minimal payload without drill details.
     minimal = (await client.get("/api/status")).json()
     assert "last_drill" not in minimal
+
+
+async def test_configure_external_drill_and_validate_path(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("ARKIVE_KOPIA_PASSWORD_FILE", str(tmp_path / "missing"))
+    monkeypatch.setenv("ARKIVE_KOPIA_SCRATCH", str(tmp_path))
+    headers = auth_headers((await do_setup(client))["api_key"])
+    values = {
+        "restore_drill_provider": "kopia",
+        "kopia_repository_id": "a" * 64,
+        "kopia_source": "me@nas:/data",
+        "kopia_export_path": "arkive/ready",
+        "kopia_snapshot_max_hours": 18,
+        "kopia_export_max_hours": 24,
+    }
+    assert (await client.put("/api/settings", json=values, headers=headers)).status_code == 200
+    settings = (await client.get("/api/settings", headers=headers)).json()
+    for key, value in values.items():
+        assert settings[key] == value
+    for path in ("/etc", "../outside", "ready/../secrets"):
+        assert (await client.put("/api/settings", json={"kopia_export_path": path}, headers=headers)).status_code == 422
+    assert (await client.post("/api/drills/test-kopia", json=values)).status_code == 401
+    response = await client.post("/api/drills/test-kopia", headers=headers, json=values)
+    assert response.status_code == 422
+    assert "Kopia" in response.json()["message"]

@@ -2,12 +2,16 @@
 
 import logging
 import sqlite3
+import tempfile
+from pathlib import Path
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.core.dependencies import get_db, require_auth
+from app.services.kopia import KopiaProvider, KopiaSettings, scratch_root
 from app.services.restore_drill import DrillAlreadyRunningError
+from app.services.snapshot_provider import DrillRepositoryError
 from app.utils.redact import redact_credentials
 
 logger = logging.getLogger("arkive.drills")
@@ -25,6 +29,13 @@ _DRILL_COLUMNS = (
     "target_id",
     "target_name",
     "snapshot_id",
+    "provider",
+    "repository_id",
+    "source",
+    "export_path",
+    "snapshot_at",
+    "export_run",
+    "export_at",
     "started_at",
     "completed_at",
     "duration_seconds",
@@ -44,7 +55,7 @@ _RESULT_COLUMNS = (
     "duration_seconds",
 )
 _SELECT_DRILLS = """
-    SELECT d.id, d.trigger, d.status, d.target_id, t.name AS target_name, d.snapshot_id,
+    SELECT d.id, d.trigger, d.status, d.target_id, t.name AS target_name, d.snapshot_id, d.provider, d.repository_id, d.source, d.export_path, d.snapshot_at, d.export_run, d.export_at,
            d.started_at, d.completed_at, d.duration_seconds, d.databases_tested,
            d.databases_passed, d.databases_failed, d.error_message
     FROM restore_drills d
@@ -97,6 +108,23 @@ async def get_drill(drill_id: str, db: aiosqlite.Connection = Depends(get_db)):
     )
     drill["results"] = [{key: r[key] for key in _RESULT_COLUMNS} for r in await cursor.fetchall()]
     return drill
+
+
+@router.post("/test-kopia")
+async def test_kopia(settings: KopiaSettings):
+    """Check the proposed recovery point without downloading any database."""
+    try:
+        root = scratch_root()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as scratch:
+            provider = KopiaProvider(settings, Path(scratch))
+            snapshot = await provider.select_snapshot()
+            await provider.list_files(snapshot)
+            return {"snapshot_id": snapshot.display_id, "export_run": provider.export_run}
+    except DrillRepositoryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=422, detail="Kopia scratch storage unavailable") from None
 
 
 @router.post("/run", status_code=202)

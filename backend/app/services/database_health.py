@@ -575,7 +575,7 @@ async def _drill_results(db: aiosqlite.Connection, limit: int = 5000) -> list[di
     cursor = await db.execute(
         """SELECT r.container_name, r.db_type, r.db_name, r.dump_file, r.status, r.detail,
                   d.id, COALESCE(d.completed_at, d.started_at), d.snapshot_id
-           FROM restore_drill_results r JOIN restore_drills d ON d.id = r.drill_id
+           FROM restore_drill_results r JOIN current_restore_drills d ON d.id = r.drill_id
            WHERE d.status != 'running'
            ORDER BY d.started_at DESC, r.id DESC
            LIMIT ?""",
@@ -588,7 +588,7 @@ async def _drill_results(db: aiosqlite.Connection, limit: int = 5000) -> list[di
 
 def _last_drill(drills: list[dict]) -> dict | None:
     """Newest passed/failed result; else the newest skip (why it is never tested)."""
-    chosen = next((d for d in drills if d["status"] in ("passed", "failed")), None)
+    chosen = next((d for d in drills if d["status"] in ("passed", "failed", "limited")), None)
     chosen = chosen or (drills[0] if drills else None)
     if chosen is None:
         return None
@@ -675,6 +675,8 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
             )
         if last_drill and last_drill["status"] == "failed":
             issues.append("Last restore drill failed")
+        elif last_drill and last_drill["status"] == "limited":
+            issues.append("Last restore drill had limited SQLite verification")
         # A run that is still going uploads after it dumps.
         if last_success and last_success.run_status != "running":
             if restorable_as_of is None:

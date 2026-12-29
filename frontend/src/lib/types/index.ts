@@ -313,9 +313,10 @@ export interface BackupFreshness {
 }
 
 // ── Restore drills ──
-export type DrillStatus = 'running' | 'passed' | 'failed' | 'skipped';
+export type DrillStatus = 'limited' | 'running' | 'passed' | 'failed' | 'skipped';
 
 export interface LastDrill {
+  provider?: 'restic' | 'kopia';
   id: string;
   status: DrillStatus | string;
   started_at: string | null;
@@ -326,6 +327,12 @@ export interface LastDrill {
 }
 
 export interface RestoreDrill extends LastDrill {
+  repository_id?: string;
+  source?: string;
+  export_path?: string;
+  snapshot_at?: string | null;
+  export_run?: string | null;
+  export_at?: string | null;
   trigger: string;
   target_id: string | null;
   target_name: string | null;

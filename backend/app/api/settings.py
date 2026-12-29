@@ -22,6 +22,7 @@ from app.core.activity import log_activity
 from app.core.dependencies import get_cloud_manager, get_config, get_db, get_event_bus, require_auth
 from app.core.security import decrypt_config, decrypt_value, encrypt_config, encrypt_value, is_encrypted
 from app.services.freshness import ping_heartbeat
+from app.services.kopia import KopiaSettings
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
 from app.utils.cron import next_fire_times, schedule_problem
@@ -73,7 +74,7 @@ _BOUNDED_INT_KEYS = {
     "dump_shrink_min_mb": (0, 1024 * 1024),
 }
 _BOOL_KEYS = {"restore_drill_enabled"}
-_CHOICE_KEYS = {"dump_compression": {"none", "gzip"}}
+_CHOICE_KEYS = {"restore_drill_provider": {"restic", "kopia"}, "dump_compression": {"none", "gzip"}}
 _HTTP_URL_RE = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 
 
@@ -93,6 +94,11 @@ def _validate_setting_value(key: str, value) -> str:
     if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
         raise HTTPException(status_code=422, detail=f"Invalid value for '{key}': control characters are not allowed")
 
+    if key in KopiaSettings.model_fields:
+        try:
+            KopiaSettings.validate_setting(key, text)
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"Invalid Kopia setting: {key}") from None
     if key == "timezone":
         try:
             import zoneinfo
@@ -230,6 +236,13 @@ async def get_settings(db: aiosqlite.Connection = Depends(get_db)):
         "heartbeat_url": values.get("heartbeat_url", DEFAULTS["heartbeat_url"]),
         "stale_backup_hours": _int_setting(values, "stale_backup_hours", 0),
         "dump_compression": values.get("dump_compression", DEFAULTS["dump_compression"]),
+        "restore_drill_provider": values.get("restore_drill_provider", "restic"),
+        **{
+            key: _int_setting(values, key, int(DEFAULTS[key]))
+            if key.endswith("_hours")
+            else values.get(key, DEFAULTS[key])
+            for key in KopiaSettings.model_fields
+        },
         "restore_drill_enabled": values.get("restore_drill_enabled", DEFAULTS["restore_drill_enabled"]) == "true",
         "restore_drill_schedule": values.get("restore_drill_schedule", DEFAULTS["restore_drill_schedule"]),
         "restore_drill_max_databases": _int_setting(
@@ -284,6 +297,8 @@ WRITABLE_SETTINGS = {
     "heartbeat_url",
     "stale_backup_hours",
     "dump_compression",
+    "restore_drill_provider",
+    *KopiaSettings.model_fields,
     "restore_drill_enabled",
     "restore_drill_schedule",
     "restore_drill_max_databases",

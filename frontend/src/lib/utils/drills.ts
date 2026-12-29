@@ -11,7 +11,9 @@ function count(n: unknown): number {
 
 /** "3 tested · 3 passed · 0 failed" */
 export function drillCountsLabel(drill: Partial<DrillCounts> | null | undefined): string {
-	return `${count(drill?.databases_tested)} tested · ${count(drill?.databases_passed)} passed · ${count(drill?.databases_failed)} failed`;
+	const limited = count(drill?.databases_tested) - count(drill?.databases_passed) - count(drill?.databases_failed);
+	return `${count(drill?.databases_tested)} tested · ${count(drill?.databases_passed)} passed · ${count(drill?.databases_failed)} failed` +
+		(limited > 0 && drill?.databases_passed != null && drill.databases_failed != null ? ` · ${limited} limited` : '');
 }
 
 /** Timestamp that best describes when a drill happened. */
@@ -58,6 +60,8 @@ export function drillCompletedToast(data: Record<string, unknown>): {
 	switch (status) {
 		case 'passed':
 			return { type: 'success', message: `Restore drill passed (${passed}/${tested} databases restored)` };
+		case 'limited':
+			return { type: 'warning', message: 'Kopia restored data with limited verification. Check the drill details.' };
 		case 'failed':
 			return {
 				type: 'error',

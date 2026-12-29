@@ -279,6 +279,7 @@
 					<p class="text-[11px] uppercase tracking-wider text-text-muted mb-1">Last restore drill</p>
 					{#if lastDrill}
 						<div class="flex flex-wrap items-center gap-2 text-xs">
+							<span class="text-xs text-text-muted">{lastDrill.provider === 'kopia' ? 'Kopia' : 'Restic'}</span>
 							<StatusBadge status={lastDrill.status} size="sm" />
 							<span class="text-text-secondary">{lastDrillAt ? timeAgo(lastDrillAt) : 'time unknown'}</span>
 						</div>
