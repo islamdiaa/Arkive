@@ -341,6 +341,11 @@ _HISTORY_SLICES = (
 _HISTORY_SQL = " UNION ".join(
     f"SELECT * FROM (SELECT {_HISTORY_COLUMNS} FROM job_run_databases jrd"  # nosec B608
     f" JOIN job_runs jr ON jr.id = jrd.run_id WHERE {group} AND {condition}"
+    # Size checks compare exports to exports. With no run in progress the
+    # recovery dashboard only considers dumps made for a repository.
+    " AND (jr.job_id IN (SELECT id FROM backup_jobs WHERE type = 'db_export')) ="
+    " EXISTS (SELECT 1 FROM job_runs r JOIN backup_jobs b ON b.id = r.job_id"
+    " WHERE r.id = :exclude_run_id AND b.type = 'db_export')"
     f" AND (:exclude_run_id IS NULL OR jrd.run_id != :exclude_run_id) ORDER BY jrd.id DESC LIMIT {limit})"
     for group in _HISTORY_GROUPS
     for condition, limit in _HISTORY_SLICES

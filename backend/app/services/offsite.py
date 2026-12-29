@@ -489,7 +489,9 @@ async def evaluate_offsite(
     try:
         cursor = await db.execute("SELECT id, name, type, config, enabled FROM storage_targets ORDER BY created_at, id")
         targets = {row[0]: row for row in await cursor.fetchall()}
-        cursor = await db.execute("SELECT name, targets FROM backup_jobs WHERE enabled = 1 ORDER BY created_at, id")
+        cursor = await db.execute(
+            "SELECT name, targets FROM backup_jobs WHERE enabled = 1 AND type != 'db_export' ORDER BY created_at, id"
+        )
         jobs = await cursor.fetchall()
     except (sqlite3.OperationalError, aiosqlite.OperationalError) as exc:
         # e.g. "database is locked": not the same as "no targets".

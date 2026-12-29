@@ -1,6 +1,7 @@
 """Backup orchestrator — coordinates the full backup pipeline."""
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from app.core.event_bus import EventBus
 from app.core.security import decrypt_config
 from app.services.backup_engine import EXCLUDE_MARKER, BackupEngine
 from app.services.cloud_manager import CloudManager
+from app.services.database_export import DatabaseExport
 from app.services.database_health import SizeCheckResult, check_dump_sizes, not_running_error, result_key
 from app.services.db_dumper import (
     PARTIAL_SUFFIX,
@@ -46,7 +48,7 @@ from app.utils.mounts import host_path_for
 logger = logging.getLogger("arkive.orchestrator")
 
 # Job types that refresh each artifact. Unknown/custom types behave like "full".
-DATABASE_JOB_TYPES = {"full", "db_dump", "custom"}
+DATABASE_JOB_TYPES = {"full", "db_dump", "db_export", "custom"}
 FLASH_JOB_TYPES = {"full", "flash", "custom"}
 # Dump methods that exec into the database container (need it running).
 EXEC_DUMP_TYPES = {"postgres", "mariadb", "mysql", "mongodb", "redis"}
@@ -421,6 +423,8 @@ class BackupOrchestrator:
         self._cancel_requested = False
         self._active_runs[run_id] = False
         job: dict = {}
+        export: DatabaseExport | None = None
+        excluded_keys: set[str] = set()
         start_time = time.monotonic()
         # Problems that don't abort the run but must not be reported as success.
         warnings: list[str] = []
@@ -441,6 +445,8 @@ class BackupOrchestrator:
                 job = dict(job)
 
             job_type = job.get("type") or "full"
+            if job_type == "db_export":
+                export = DatabaseExport(self.config.config_dir, job_id, run_id)
             include_databases = (
                 not skip_databases and bool(job.get("include_databases", True)) and job_type in DATABASE_JOB_TYPES
             )
@@ -535,12 +541,22 @@ class BackupOrchestrator:
                             warn_disk = val
                     except (ValueError, TypeError):
                         pass
-            await self._check_disk_space_for_backup(run_id, min_disk, warn_disk)
+            dumper = self.db_dumper
+            if export:
+                if not include_databases or not dumper:
+                    raise RuntimeError("Database exports require database discovery and dumping")
+                await asyncio.to_thread(export.prepare)
+                await self._check_disk_space_for_backup(run_id, min_disk, warn_disk, export.staging)
+                dumper = copy.copy(dumper)
+                dumper.dump_dir = export.staging
+                dumper.min_free_bytes = min_disk
+            else:
+                await self._check_disk_space_for_backup(run_id, min_disk, warn_disk)
 
             # Step 4: Dump databases
             dump_results = []
             skipped_dbs: list[str] = []
-            if include_databases and (all_databases or excluded_dbs) and self.db_dumper:
+            if include_databases and (all_databases or excluded_dbs) and dumper:
                 await self._update_progress(run_id, "dumping_databases")
                 for d in excluded_dbs:
                     dump_results.append(
@@ -580,7 +596,7 @@ class BackupOrchestrator:
                     else:
                         to_dump.append(d)
                 if to_dump:
-                    dump_results.extend(await self.db_dumper.dump_all(to_dump))
+                    dump_results.extend(await dumper.dump_all(to_dump))
                 # Compared with earlier runs before this run's records exist;
                 # flagged dumps are recorded so they never become a baseline.
                 size_check = await self._check_dump_sizes(run_id, dump_results)
@@ -632,6 +648,28 @@ class BackupOrchestrator:
                 if undumped:
                     warnings.append("database(s) in stopped containers have never been dumped: " + ", ".join(undumped))
                 warnings.extend(size_check.warnings)
+
+            if export:
+                if self._is_cancelled(run_id):
+                    return await self._cancel(run_id)
+                successes = [r for r in dump_results if r.status == "success" and r.kind == "database"]
+                warnings.extend(r.error or f"{r.db_name} failed" for r in dump_results if r.status == "failed")
+                if skipped_dbs:
+                    warnings.append("Stopped containers: " + ", ".join(skipped_dbs))
+                if not successes:
+                    warnings.append("No databases exported")
+                if not warnings:
+                    missing = await asyncio.to_thread(export.publish, dump_results, excluded_keys)
+                    if missing:
+                        warnings.append(missing)
+                if warnings:
+                    status = "partial" if successes else "failed"
+                    message = "Database export not published: " + "; ".join(warnings)
+                else:
+                    status = "success"
+                    message = f"Database export ready at {export.destination}"
+                size = sum(r.dump_size_bytes for r in dump_results) if status == "success" else 0
+                return await self._complete_run(job, run_id, start_time, status, message, size, [], warnings)
 
             # Keep only the newest dump per database (older generations live
             # in earlier snapshots) and drop dumps of containers that are gone,
@@ -890,7 +928,6 @@ class BackupOrchestrator:
                         )
 
             # Step 9: Complete — check if any targets failed
-            duration = int(time.monotonic() - start_time)
             database_failures = sum(1 for d in dump_results if d.status == "failed" and d.kind == "database")
             roles_failures = [
                 d.container_name
@@ -926,72 +963,13 @@ class BackupOrchestrator:
                 status_msg = f"Backup completed with problems ({'; '.join(substep_failures)})"
             else:
                 final_status = "success"
-                status_msg = f"Backup completed in {duration}s"
+                status_msg = f"Backup completed in {int(time.monotonic() - start_time)}s"
                 if skipped_dbs:
                     status_msg += f" ({len(skipped_dbs)} database(s) in stopped containers skipped)"
 
-            async with aiosqlite.connect(self.config.db_path) as db:
-                await db.execute(
-                    """UPDATE job_runs SET status = ?, completed_at = ?,
-                    duration_seconds = ?, total_size_bytes = ?, error_message = ? WHERE id = ?""",
-                    (
-                        final_status,
-                        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        duration,
-                        total_bytes,
-                        None if final_status == "success" else status_msg[:2000],
-                        run_id,
-                    ),
-                )
-                # Activity log
-                severity = "info" if final_status == "success" else "warning"
-                await db.execute(
-                    """INSERT INTO activity_log (type, action, message, details, severity)
-                    VALUES ('backup', 'completed', ?, ?, ?)""",
-                    (
-                        status_msg,
-                        json.dumps(
-                            {
-                                "run_id": run_id,
-                                "job_id": job_id,
-                                "duration": duration,
-                                "status": final_status,
-                                "failed_targets": target_failures,
-                                "warnings": substep_failures,
-                            }
-                        ),
-                        severity,
-                    ),
-                )
-                await db.commit()
-
-            await self.event_bus.publish(
-                "backup:completed",
-                {
-                    "run_id": run_id,
-                    "job_id": job_id,
-                    "duration": duration,
-                    "status": final_status,
-                    "total_bytes": total_bytes,
-                },
+            return await self._complete_run(
+                job, run_id, start_time, final_status, status_msg, total_bytes, target_failures, substep_failures
             )
-
-            event_type, title, severity = {
-                "success": ("backup.success", "Backup Completed", "success"),
-                "partial": ("backup.partial", "Backup Incomplete", "warning"),
-            }.get(final_status, ("backup.failed", "Backup Failed", "error"))
-            try:
-                await self.notifier.send(
-                    event_type,
-                    title,
-                    f"{job.get('name', job_id)}: {status_msg}",
-                    severity=severity,
-                    job_id=job_id,
-                )
-            except Exception as notify_err:
-                logger.warning("Post-backup notification failed (non-critical): %s", notify_err)
-
-            return {"status": final_status, "run_id": run_id, "duration": duration}
 
         except Exception as e:
             logger.error("Backup pipeline failed: %s", e, exc_info=True)
@@ -1023,8 +1001,8 @@ class BackupOrchestrator:
             try:
                 await self.notifier.send(
                     "backup.failed",
-                    "Backup Failed",
-                    f"Backup '{job.get('name', job_id)}' failed: {str(e)[:200]}",
+                    "Database Export Failed" if export else "Backup Failed",
+                    f"'{job.get('name', job_id)}' failed: {str(e)[:200]}",
                     severity="error",
                     job_id=job_id,
                 )
@@ -1037,13 +1015,16 @@ class BackupOrchestrator:
             # Clean up old dump files even on failure (or when Docker is down)
             # to prevent cascading disk-full issues.
             try:
-                cleanup_dump_dir(
-                    self.config.dump_dir,
-                    keep_last=1,
-                    max_age_days=cleanup_max_age,
-                    protect_prefixes=protect_prefixes,
-                    legacy_prefixes=legacy_prefixes,
-                )
+                if export:
+                    await asyncio.to_thread(export.discard)
+                else:
+                    cleanup_dump_dir(
+                        self.config.dump_dir,
+                        keep_last=1,
+                        max_age_days=cleanup_max_age,
+                        protect_prefixes=protect_prefixes,
+                        legacy_prefixes=legacy_prefixes,
+                    )
             except Exception as e:
                 logger.warning("Dump cleanup failed: %s", e)
             self._release_lock()
@@ -1051,6 +1032,84 @@ class BackupOrchestrator:
             self.run_progress.pop(run_id, None)
             if _run_id_token is not None:
                 current_run_id.reset(_run_id_token)
+
+    async def _complete_run(
+        self,
+        job: dict,
+        run_id: str,
+        start_time: float,
+        final_status: str,
+        status_msg: str,
+        total_bytes: int,
+        target_failures: list[str],
+        substep_failures: list[str],
+    ) -> dict:
+        job_id = job["id"]
+        duration = int(time.monotonic() - start_time)
+        async with aiosqlite.connect(self.config.db_path) as db:
+            await db.execute(
+                """UPDATE job_runs SET status = ?, completed_at = ?,
+                duration_seconds = ?, total_size_bytes = ?, error_message = ? WHERE id = ?""",
+                (
+                    final_status,
+                    datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    duration,
+                    total_bytes,
+                    None if final_status == "success" else status_msg[:2000],
+                    run_id,
+                ),
+            )
+            # Activity log
+            severity = "info" if final_status == "success" else "warning"
+            await db.execute(
+                """INSERT INTO activity_log (type, action, message, details, severity)
+                VALUES ('backup', 'completed', ?, ?, ?)""",
+                (
+                    status_msg,
+                    json.dumps(
+                        {
+                            "run_id": run_id,
+                            "job_id": job_id,
+                            "duration": duration,
+                            "status": final_status,
+                            "failed_targets": target_failures,
+                            "warnings": substep_failures,
+                        }
+                    ),
+                    severity,
+                ),
+            )
+            await db.commit()
+
+        await self.event_bus.publish(
+            "backup:completed",
+            {
+                "run_id": run_id,
+                "job_id": job_id,
+                "duration": duration,
+                "status": final_status,
+                "total_bytes": total_bytes,
+            },
+        )
+
+        event_type, title, severity = {
+            "success": ("backup.success", "Backup Completed", "success"),
+            "partial": ("backup.partial", "Backup Incomplete", "warning"),
+        }.get(final_status, ("backup.failed", "Backup Failed", "error"))
+        if job["type"] == "db_export":
+            title = title.replace("Backup", "Database Export")
+        try:
+            await self.notifier.send(
+                event_type,
+                title,
+                f"{job.get('name', job_id)}: {status_msg}",
+                severity=severity,
+                job_id=job_id,
+            )
+        except Exception as notify_err:
+            logger.warning("Post-backup notification failed (non-critical): %s", notify_err)
+
+        return {"status": final_status, "run_id": run_id, "duration": duration}
 
     async def cancel(self) -> None:
         """Request cancellation of the current backup."""
@@ -1161,6 +1220,9 @@ class BackupOrchestrator:
         real data).
         """
         storage = [str(self.config.restore_dir)]
+        exports = self.config.config_dir / "exports"
+        if exports.is_dir() and not exports.is_symlink():
+            storage.append(str(exports))
         try:
             cursor = await db.execute("SELECT id, type, config FROM storage_targets WHERE type = 'local'")
             rows = await cursor.fetchall()
@@ -1193,6 +1255,8 @@ class BackupOrchestrator:
         # directory, which may be a parent of real data; remove it when it is
         # provably ours (exact text), so it can't hide that data.
         for path in storage[1:]:
+            if path == str(self.config.config_dir / "exports"):
+                continue
             marker = Path(path).parent / EXCLUDE_MARKER
             try:
                 if marker.is_file() and marker.read_text() == _EXCLUDE_MARKER_TEXT:
@@ -1227,10 +1291,14 @@ class BackupOrchestrator:
         await self.event_bus.publish("backup:progress", progress)
 
     async def _check_disk_space_for_backup(
-        self, run_id: str, min_bytes: int = DEFAULT_MIN_DISK_BYTES, warn_bytes: int = DEFAULT_WARN_DISK_BYTES
+        self,
+        run_id: str,
+        min_bytes: int = DEFAULT_MIN_DISK_BYTES,
+        warn_bytes: int = DEFAULT_WARN_DISK_BYTES,
+        directory: Path | None = None,
     ) -> None:
         """Check available disk space on dump directory. Raises RuntimeError if below min_bytes."""
-        dump_dir = str(self.config.dump_dir)
+        dump_dir = str(directory or self.config.dump_dir)
         try:
             usage = shutil.disk_usage(dump_dir)
         except OSError as e:

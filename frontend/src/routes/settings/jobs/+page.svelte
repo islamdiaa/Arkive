@@ -146,7 +146,7 @@
 			</div>
 			<div id="new-job-type-help" class="mt-3 rounded-md border border-border-muted bg-bg-elevated/50 px-3 py-2 text-xs text-text-secondary space-y-1">
 				<p><span class="font-medium text-text">{jobTypeLabel(newType)}:</span> {jobTypeDescription(newType)}</p>
-				<p>{JOB_TYPES_OVERVIEW}</p>
+				{#if newType !== 'db_export'}<p>{JOB_TYPES_OVERVIEW}</p>{/if}
 			</div>
 			<button on:click={addJob} disabled={!newName} class="btn-primary mt-4 disabled:opacity-50">Create</button>
 		</div>
@@ -186,6 +186,10 @@
 								<code class="font-mono">{job.schedule}</code>
 							</p>
 							<p class="text-xs text-text-secondary mt-0.5">{describeCron(job.schedule)}</p>
+							{#if job.type === 'db_export'}
+								<p class="mt-1 text-xs text-text-secondary">Local exports · <code class="break-all">{job.export_path}</code></p>
+								<p class="text-xs text-text-secondary">Last successful export · {job.last_export_at ? new Date(job.last_export_at).toLocaleString() : 'None yet'}</p>
+							{/if}
 						</div>
 						<div class="flex items-center gap-3 shrink-0">
 							<FormToggle

@@ -59,6 +59,16 @@ The defaults are staggered so the jobs don't overlap. If a scheduled job fires w
 
 You can change schedules later under Settings → Schedule, and pause or add jobs under Settings → Backup Jobs.
 
+### Database exports for another backup tool
+
+In **Settings → Jobs**, create a **Database Export** job and choose a schedule. Run it manually with **Run Now** or let Arkive run it before your external backup. The API job type is `db_export`. It uses the configured database exclusions and compression. It never uploads, even when you have enabled targets.
+
+Mount the persistent `/config/exports` directory on the host if needed. Give your backup tool read-only access to the job's `ready` directory shown in Settings. Protect the files as secrets. Local dumps are unencrypted and can include database roles and password hashes. Keep the manifest with its dump files.
+
+Each completed export appears as `ready/<run-id>/` with its own `arkive-dumps-manifest.json`. Arkive keeps the latest two successful sets. Allow space for both and a new export. Avoid overlapping the external snapshot with the next export. On a failed or incomplete run the previous sets remain available. Check the last successful export time before relying on them. If a database is missing, check discovery and exclusions. For an intentionally retired database, archive the prior sets outside the job folder before starting a new baseline.
+
+Exports cover databases only. The external tool handles encryption, retention and restore tests. An export does not count as an uploaded snapshot or offsite copy.
+
 ## Step 5: Directories to watch
 
 These folders go into every snapshot, next to the database dumps. On Unraid, the wizard preselects `/mnt/user/appdata` when it can see it, so the configuration of every app is covered.

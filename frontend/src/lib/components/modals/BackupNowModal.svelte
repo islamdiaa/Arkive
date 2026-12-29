@@ -11,7 +11,7 @@
   import { Button } from '$lib/components/ui/button';
 
   export let open: boolean = false;
-  export let jobs: Array<{ id: string; name: string; enabled?: boolean }> = [];
+  export let jobs: Array<{ id: string; name: string; enabled?: boolean; type?: string }> = [];
 
   const dispatch = createEventDispatcher();
 
@@ -20,7 +20,7 @@
   let result: { status: string; message: string } | null = null;
   let error: string | null = null;
 
-  $: enabledJobs = jobs.filter((j) => j.enabled !== false);
+  $: enabledJobs = jobs.filter((j) => j.enabled !== false && j.type !== 'db_export');
   $: if (enabledJobs.length === 1 && !selectedJobId) {
     selectedJobId = enabledJobs[0].id;
   }

@@ -9,6 +9,10 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Added
+
+- Database Export jobs publish validated local dumps and a manifest for external backup tools, without uploading to a repository.
+
 ## [0.7.7] - 2026-12-28
 
 Arkive 0.7.7 fixes two cases in which a run ended in success although the backup had the wrong copy of a SQLite database or left some databases out. The image is now based on Debian 13.

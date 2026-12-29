@@ -1,0 +1,161 @@
+"""Exercise the real dump pipeline with SQLite files and a Docker test double."""
+
+import gzip
+import sqlite3
+from unittest.mock import AsyncMock, MagicMock
+
+import aiosqlite
+import pytest
+import pytest_asyncio
+
+from app.api.setup_checklist import _first_backup
+from app.core.config import ArkiveConfig
+from app.core.database import init_db, run_migrations
+from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
+from app.services.database_health import database_health
+from app.services.db_dumper import DBDumper, read_dump_manifest
+from app.services.freshness import evaluate_freshness
+from app.services.orchestrator import BackupOrchestrator
+from tests.conftest import auth_headers, build_test_client, do_setup
+from tests.unit.test_dump_formats import _container, _docker, _pg_db, _pg_handler, _set_compression, pg_dump_output
+
+
+async def test_export_job_crud(tmp_path):
+    async with build_test_client(tmp_path) as client:
+        headers = auth_headers((await do_setup(client))["api_key"])
+        job = {"type": "db_export", "name": "Exports", "schedule": "0 6 * * *"}
+        resp = await client.post("/api/jobs", json=job, headers=headers)
+        assert resp.status_code == 201
+        assert not resp.json()["include_flash"]
+        exported = await client.get("/api/settings/export", headers=headers)
+        imported = await client.post(
+            "/api/settings/import", content=exported.content, headers={**headers, "Content-Type": "application/x-yaml"}
+        )
+        assert imported.status_code == 200, imported.text
+        path = "/api/jobs/" + resp.json()["id"]
+        restored = (await client.get(path, headers=headers)).json()
+        assert restored["type"] == "db_export" and not restored["include_flash"]
+        assert restored["export_path"].endswith(f"/exports/{resp.json()['id']}/ready")
+        for bad in (
+            {"targets": ["t"]},
+            {"directories": ["/data"]},
+            {"include_databases": False},
+            {"include_flash": True},
+        ):
+            assert (await client.post("/api/jobs", json=job | bad, headers=headers)).status_code == 422
+            assert (await client.put(path, json=bad, headers=headers)).status_code == 422
+        assert (await client.put(path, json={"schedule": "0 8 * * *"}, headers=headers)).status_code == 200
+
+
+@pytest_asyncio.fixture
+async def pipeline(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARKIVE_CONFIG_DIR", str(tmp_path))
+    cfg = ArkiveConfig(config_dir=tmp_path)
+    cfg.ensure_dirs()
+    await init_db(cfg.db_path)
+    await run_migrations(cfg.db_path)
+    with sqlite3.connect(cfg.db_path) as db:
+        db.execute(
+            "INSERT INTO backup_jobs(id,name,type,schedule,include_flash) VALUES('exp','Exports','db_export','0 6 * * *',0)"
+        )
+        db.execute("INSERT INTO settings(key,value) VALUES('min_disk_space_bytes','0')")
+    source = tmp_path / "app.db"
+    with sqlite3.connect(source) as db:
+        db.execute("CREATE TABLE things AS SELECT 42 AS id")
+    pg = _container("pg", ["POSTGRES_USER=alice", "POSTGRES_DB=app"], _pg_handler)
+    discovery = MagicMock()
+    discovery.scan = AsyncMock(
+        return_value=[
+            DiscoveredContainer(
+                name="app",
+                image="app",
+                status="running",
+                databases=[
+                    DiscoveredDatabase(container_name="app", db_type="sqlite", db_name="app.db", host_path=str(source))
+                ],
+            ),
+            DiscoveredContainer(name="pg", image="postgres:16", status="running", databases=[_pg_db()]),
+        ]
+    )
+    return BackupOrchestrator(
+        discovery,
+        DBDumper(_docker(pg), cfg),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(send=AsyncMock()),
+        MagicMock(publish=AsyncMock()),
+        cfg,
+    )
+
+
+@pytest.mark.parametrize("compression", ["none", "gzip"])
+async def test_publish_complete_set(pipeline, tmp_path, compression):
+    _set_compression(pipeline.config, compression)
+    if compression == "gzip":
+        with sqlite3.connect(pipeline.config.db_path) as db:
+            db.execute("INSERT INTO storage_targets(id,name,type) VALUES('target','Local','local')")
+    result = await pipeline.run_backup("exp", trigger="scheduled")
+    assert result["status"] == "success", result
+    folder = tmp_path / "exports" / "exp" / "ready" / result["run_id"]
+    entries = read_dump_manifest(folder)["dumps"]
+    assert len(entries) == 3
+    files = {e["db_type"]: folder / e["file"] for e in entries if e["kind"] == "database"}
+    with sqlite3.connect(files["sqlite"]) as db:
+        assert db.execute("SELECT id FROM things").fetchone() == (42,)
+    data = files["postgres"].read_bytes()
+    assert (gzip.decompress(data) if compression == "gzip" else data) == pg_dump_output("app")
+    assert not pipeline.backup_engine.mock_calls
+    assert not pipeline.cloud_manager.mock_calls
+    assert not list(pipeline.config.dump_dir.iterdir())
+    async with aiosqlite.connect(pipeline.config.db_path) as db:
+        db.row_factory = aiosqlite.Row
+        assert not (await _first_backup(db))["done"]
+        assert (await evaluate_freshness(db))["jobs"][0]["last_good_at"]
+        assert not await db.execute_fetchall("SELECT * FROM job_run_targets")
+
+
+async def test_failed_export_keeps_last_two(pipeline, tmp_path):
+    ready = tmp_path / "exports" / "exp" / "ready"
+    runs = [await pipeline.run_backup("exp") for _ in range(3)]
+    assert {p.name for p in ready.iterdir()} == {r["run_id"] for r in runs[-2:]}
+    pipeline.discovery.scan.return_value.pop()
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+    (tmp_path / "app.db").unlink()
+    assert (await pipeline.run_backup("exp"))["status"] == "failed"
+    assert {p.name for p in ready.iterdir()} == {r["run_id"] for r in runs[-2:]}
+
+
+async def test_later_upload_does_not_make_export_restorable(pipeline):
+    assert (await pipeline.run_backup("exp"))["status"] == "success"
+    async with aiosqlite.connect(pipeline.config.db_path) as db:
+        db.row_factory = aiosqlite.Row
+        await db.executescript("""
+            INSERT INTO storage_targets(id,name,type) VALUES('target','Local','local');
+            INSERT INTO backup_jobs(id,name,type,schedule) VALUES('flash','Flash','flash','0 6 * * *');
+            INSERT INTO job_runs(id,job_id,status,trigger,completed_at) VALUES('other','flash','success','manual','2099-01-01T00:00:00Z');
+            INSERT INTO job_run_targets(run_id,target_id,status,snapshot_id) VALUES('other','target','success','snapshot');
+        """)
+        health = await database_health(db)
+        assert len(health["items"]) == 2
+        assert all(item["restorable_as_of"] is None for item in health["items"])
+
+
+async def test_missing_manifest_never_published(pipeline, tmp_path, monkeypatch):
+    monkeypatch.setattr(DBDumper, "_update_manifest", AsyncMock())
+    assert (await pipeline.run_backup("exp"))["status"] == "failed"
+    assert not list((tmp_path / "exports/exp/ready").iterdir())
+
+
+async def test_cancel_during_dump_discards_staging(pipeline, tmp_path, monkeypatch):
+    dump_all = DBDumper.dump_all
+
+    async def cancelled(*args):
+        results = await dump_all(*args)
+        await pipeline.cancel()
+        return results
+
+    monkeypatch.setattr(DBDumper, "dump_all", cancelled)
+    assert (await pipeline.run_backup("exp"))["status"] == "cancelled"
+    assert not (tmp_path / "exports/exp/.staging").exists()
+    assert not list((tmp_path / "exports/exp/ready").iterdir())

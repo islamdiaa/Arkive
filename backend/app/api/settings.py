@@ -686,7 +686,7 @@ async def export_config(db: aiosqlite.Connection = Depends(get_db)):
 # Placeholders produced by export/list redaction. A secret with one of these
 # values was never really exported and must not overwrite the stored secret.
 _REDACTED_PLACEHOLDERS = {REDACTED, "***", "••••••", "[REDACTED]", "***REDACTED***"}
-_VALID_JOB_TYPES = {"full", "db_dump", "flash"}
+_VALID_JOB_TYPES = {"full", "db_dump", "db_export", "flash"}
 _BLOCKED_DIR_PREFIXES = (
     "/etc",
     "/usr",
@@ -977,6 +977,11 @@ async def import_config(
             targets = [str(x) for x in _as_list(j.get("targets"))]
             directories = [str(x) for x in _as_list(j.get("directories"))]
             excludes = [str(x) for x in _as_list(j.get("exclude_patterns"))]
+            if jtype == "db_export":
+                if targets or directories or excludes or not j.get("include_databases", True) or j.get("include_flash"):
+                    warnings.append(f"Skipped job '{name}': invalid database export settings")
+                    continue
+                j = {**j, "include_flash": False}
             if any(d.startswith("-") or _CONTROL_RE.search(d) for d in directories):
                 warnings.append(f"Skipped job '{name}': invalid directory path")
                 continue
