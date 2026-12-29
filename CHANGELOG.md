@@ -11,6 +11,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ### Added
 
+- Choose Database exports only during setup to schedule local exports without a storage target or watched directories.
 - Database Export jobs publish validated local dumps and a manifest for external backup tools, without uploading to a repository.
 
 ## [0.7.7] - 2026-12-28

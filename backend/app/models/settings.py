@@ -32,6 +32,7 @@ class SettingsUpdate(BaseModel):
 
 
 class SetupCompleteRequest(BaseModel):
+    export_only: bool = False
     encryption_password: str = ""
     storage: dict[str, Any] = {}
     db_dump_schedule: str = "0 6,18 * * *"

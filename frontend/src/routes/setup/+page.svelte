@@ -31,8 +31,9 @@
 	let scanDone = false;
 
 	// Step 3: Storage destination (BYOS)
-	type StorageProvider = 'b2' | 's3' | 'wasabi' | 'dropbox' | 'gdrive' | 'sftp' | 'local';
+	type StorageProvider = 'b2' | 's3' | 'wasabi' | 'dropbox' | 'gdrive' | 'sftp' | 'local' | 'export_only';
 	let storageProvider: StorageProvider | '' = '';
+	$: exportOnly = storageProvider === 'export_only';
 
 	// Provider credentials
 	let b2KeyId = '';
@@ -82,6 +83,7 @@
 		{ value: 'gdrive', label: 'Google Drive', desc: 'Use your Google Drive storage.', icon: '🔺' },
 		{ value: 'sftp', label: 'SFTP Server', desc: 'Any SSH/SFTP accessible server.', icon: '🖥️' },
 		{ value: 'local', label: 'Local Path', desc: 'Local or network-mounted directory.', icon: '📁' },
+		{ value: 'export_only', label: 'Database exports only', desc: 'Write local dumps for another backup tool.', icon: '🗄️' },
 	];
 
 	// Reactive storage validation — must reference variables explicitly for Svelte 5 compat reactivity
@@ -213,6 +215,7 @@
 			case 'gdrive': return !!(gdriveClientId.trim() && gdriveToken);
 			case 'sftp': return !!(sftpHost && sftpUsername);
 			case 'local': return !!localPath;
+			case 'export_only': return true;
 			default: return false;
 		}
 	}
@@ -227,7 +230,11 @@
 
 		loading = true;
 		try {
-			const result = await api.completeSetup({
+			const result = await api.completeSetup(exportOnly ? {
+				encryption_password: encryptionPassword,
+				export_only: true,
+				db_dump_schedule: dbDumpSchedule,
+			} : {
 				encryption_password: encryptionPassword,
 				storage: getStorageConfig(),
 				db_dump_schedule: dbDumpSchedule,
@@ -275,11 +282,11 @@
 
 		<!-- Progress (narrower connectors on phones so the six steps fit at 375px) -->
 		<div class="flex items-center gap-1 sm:gap-2 mb-8 justify-center">
-			{#each [1, 2, 3, 4, 5, 6] as s}
+			{#each (exportOnly ? [1, 2, 3, 4, 6] : [1, 2, 3, 4, 5, 6]) as s, index}
 				<div class="flex items-center gap-1 sm:gap-2">
 					<div class="w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium {
 						step >= s ? 'bg-primary text-white' : 'bg-surface text-text-secondary border border-border'
-					}" aria-current={step === s ? 'step' : undefined}>{s}</div>
+					}" aria-current={step === s ? 'step' : undefined}>{index + 1}</div>
 					{#if s < 6}
 						<div class="w-3 sm:w-6 h-0.5 {step > s ? 'bg-primary' : 'bg-border'}"></div>
 					{/if}
@@ -291,7 +298,7 @@
 			{#if step === 1}
 				<!-- Step 1: Encryption Password -->
 				<h2 class="text-lg font-semibold text-text mb-2">Encryption Password</h2>
-				<p class="text-sm text-text-secondary mb-6">This password encrypts all your backup data. Store it securely — if lost, backups cannot be restored.</p>
+				<p class="text-sm text-text-secondary mb-6">Save this password to restore encrypted snapshots. Local database exports remain unencrypted.</p>
 				<div class="space-y-4">
 					<div>
 						<label for="enc-password" class="block text-sm text-text-secondary mb-1">Password (min 12 characters)</label>
@@ -369,7 +376,7 @@
 			{:else if step === 3}
 				<!-- Step 3: Choose Storage Destination (BYOS) -->
 				<h2 class="text-lg font-semibold text-text mb-2">Backup Destination</h2>
-				<p class="text-sm text-text-secondary mb-6">Where should Arkive store your encrypted backups? Choose a storage provider you control.</p>
+				<p class="text-sm text-text-secondary mb-6">Choose a destination for encrypted snapshots or export databases for another backup tool.</p>
 
 				<div class="grid grid-cols-2 gap-2 mb-6">
 					{#each providers as p}
@@ -534,6 +541,20 @@
 					<button on:click={() => step = 4} disabled={!storageValid} class="btn-primary disabled:opacity-50">Next</button>
 				</div>
 
+			{:else if step === 4 && exportOnly}
+				<h2 class="text-lg font-semibold text-text mb-2">Database Export Schedule</h2>
+				<p class="text-sm text-text-secondary mb-6">
+					Arkive keeps the two most recent successful exports locally. The files are unencrypted.
+					Schedule your backup tool to protect them after each export.
+				</p>
+				<CronEditor bind:value={dbDumpSchedule} label="Database Export" />
+				<div class="mt-6 flex justify-between">
+					<button on:click={() => step = 3} disabled={loading} class="btn-secondary">Back</button>
+					<button on:click={completeSetup} disabled={loading} class="btn-primary disabled:opacity-50">
+						{loading ? 'Setting up...' : 'Complete Setup'}
+					</button>
+				</div>
+
 			{:else if step === 4}
 				<!-- Step 4: Schedule -->
 				<h2 class="text-lg font-semibold text-text mb-2">Backup Schedule</h2>
@@ -605,7 +626,12 @@
 					</div>
 					<h2 class="text-lg font-semibold text-text mb-2">Setup Complete!</h2>
 					<p class="text-sm text-text-secondary mb-6">Save your API key below. It won't be shown again.</p>
-					{#if targetCreated === false}
+					{#if exportOnly}
+						<p class="text-sm text-text-secondary mb-6">
+							Database exports are scheduled. Open Settings → Jobs to run an export and find the folder
+							for your backup tool. Arkive will not upload these files.
+						</p>
+					{:else if targetCreated === false}
 						<div class="mb-6 rounded-lg border border-danger/40 bg-danger-bg p-4 text-left" role="alert">
 							<p class="text-sm font-semibold text-danger">Your storage destination was NOT saved</p>
 							<p class="text-sm text-text-secondary mt-1">

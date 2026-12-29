@@ -1,6 +1,6 @@
 # Setup wizard
 
-A fresh install opens the setup wizard at `http://<your-server>:8200`. It has six steps. None of your choices are saved until you click **Complete Setup** on step 5, and you can go back and forth until then.
+A fresh install opens the setup wizard at `http://<your-server>:8200`. The standard path has six steps. Choosing **Database exports only** skips directory selection. None of your choices are saved until you click **Complete Setup**, and you can go back and forth until then.
 
 Setup can be completed only once. Until then, every protected API route except the wizard's container and directory scans returns 401, but anyone who can reach the port could complete setup and take over the instance, so finish it right after installing. Each IP address can attempt setup 5 times per 15 minutes.
 
@@ -22,7 +22,11 @@ If Docker can't be reached, the step says so and you can continue.
 
 ![Setup wizard step 3, Backup Destination: a grid of storage providers with Backblaze B2 selected and its Key ID, Application Key and Bucket Name fields below](images/setup-wizard-destination.png)
 
-Pick a storage provider and fill in its fields. **Next** stays disabled until the required fields are filled in. [Storage providers](storage-providers.md) describes the fields for each one.
+If another tool handles your backups, choose **Database exports only**. Set one schedule (06:00 and 18:00 by default) and click **Complete Setup**. Arkive creates one enabled [Database Export job](#database-exports-for-another-backup-tool) and skips directory selection. The password is still required for future repository backups. It does not encrypt local exports. Save the API key on the final screen.
+
+API clients can send `export_only: true` with `encryption_password` and an optional `db_dump_schedule` to `POST /api/auth/setup`. Omit storage targets and directories. To add snapshot backups later, configure a storage target, select directories and create a Full Backup job in Settings.
+
+For encrypted snapshots, pick a storage provider and fill in its fields. **Next** stays disabled until the required fields are filled in. [Storage providers](storage-providers.md) describes the fields for each one.
 
 | Provider | Fields in the wizard |
 |----------|----------------------|
@@ -40,7 +44,7 @@ The server validates the target when you complete setup. If it rejects the confi
 
 ## Step 4: Backup schedule
 
-The wizard creates three jobs. Each schedule is a cron expression, edited with a picker that shows the upcoming run times. Times are in the container's time zone (`TZ`). A schedule has five fields. The picker refuses what the scheduler cannot run, such as `L`, `#` and a range that wraps (`23-3`). A schedule that sets both day-of-month and day-of-week runs only on days that match both, so `0 3 1-7 * 0` is the first Sunday of the month.
+With a storage destination, the wizard creates three jobs. Each schedule is a cron expression, edited with a picker that shows the upcoming run times. Times are in the container's time zone (`TZ`). A schedule has five fields. The picker refuses what the scheduler cannot run, such as `L`, `#` and a range that wraps (`23-3`). A schedule that sets both day-of-month and day-of-week runs only on days that match both, so `0 3 1-7 * 0` is the first Sunday of the month.
 
 | Job | Type | Default schedule | What it refreshes before uploading |
 |-----|------|------------------|------------------------------------|
@@ -48,7 +52,7 @@ The wizard creates three jobs. Each schedule is a cron expression, edited with a
 | DB Dumps | `db_dump` | `0 6,18 * * *` (06:00 and 18:00) | Database dumps only |
 | Flash Backup | `flash` | `0 5 * * *` (daily 05:00) | The Unraid flash archive only |
 
-Every job then uploads a complete snapshot: the dump folder plus all enabled watched directories.
+Each of these three jobs then uploads a complete snapshot: the dump folder plus all enabled watched directories.
 
 Which targets each job uploads to:
 
@@ -89,4 +93,4 @@ The last step shows your **API key**, which is not shown again. Copy it into you
 
 You can rotate the key under Settings → Security. Rotating invalidates the old key, signs out every other browser, and updates `/config/.api_key`.
 
-**Go to Dashboard** finishes the wizard. The dashboard then shows the **Finish protecting this server** checklist: run the first backup, prove a restore works, add an offsite target and a notification channel, and save the recovery kit. [Finish protecting this server](setup-checklist.md) explains each step, and [Quick start](quick-start.md#3-after-setup) has the short version.
+**Go to Dashboard** finishes the wizard. For export-only setups, follow the link to **Settings → Jobs** to find the export folder. For regular backups the dashboard shows the **Finish protecting this server** checklist: run the first backup, prove a restore works, add an offsite target and a notification channel, and save the recovery kit. [Finish protecting this server](setup-checklist.md) explains each step, and [Quick start](quick-start.md#3-after-setup) has the short version.

@@ -174,7 +174,8 @@
 	$: system = healthDisplay(resolvedStatus);
 	$: lastDrill = data?.status?.last_drill ?? null;
 	$: lastDrillAt = drillTimestamp(lastDrill);
-	$: coverageWarnings = data?.status?.coverage?.warnings ?? [];
+	$: exportOnly = !!data?.jobs.length && data.jobs.every(job => job.type === 'db_export') && !getTargetsConfigured(data.status);
+	$: coverageWarnings = exportOnly ? [] : data?.status?.coverage?.warnings ?? [];
 	$: lastBackupValue = getLastBackupTime(data?.status)
 		? timeAgo(getLastBackupTime(data?.status) ?? '')
 		: 'Never';
@@ -201,20 +202,28 @@
 			{hostname}
 			systemStatus={resolvedStatus}
 			{coverageWarnings}
-			onBackup={handleBackup}
+			onBackup={exportOnly ? undefined : handleBackup}
 			backupDisabled={$backupRunning}
 		/>
 		<StaleBackupsAlert freshness={data?.status?.backup_freshness} />
-		<SetupChecklistCard
-			checklist={data?.checklist}
-			onRunBackup={handleBackup}
-			backupRunning={$backupRunning}
-			onChange={refreshDashboard}
-			bind:collapsed={checklistCollapsed}
-		/>
-		<!-- The unauthenticated minimal status payload defaults this to false; ignore it there. -->
-		<RecoveryKitBanner confirmed={data?.status?.authenticated === false || kitInChecklist ? undefined : data?.status?.recovery_kit_confirmed} />
-		<OffsiteWarningBanner offsite={data?.status?.offsite} />
+		{#if exportOnly}
+			<p class="card text-sm text-text-secondary">
+				Database exports stay on this server. Find the folder in
+				<a class="text-primary underline" href="/settings/jobs">Settings → Jobs</a>
+				and back it up with your external tool.
+			</p>
+		{:else}
+			<SetupChecklistCard
+				checklist={data?.checklist}
+				onRunBackup={handleBackup}
+				backupRunning={$backupRunning}
+				onChange={refreshDashboard}
+				bind:collapsed={checklistCollapsed}
+			/>
+			<!-- The unauthenticated minimal status payload defaults this to false; ignore it there. -->
+			<RecoveryKitBanner confirmed={data?.status?.authenticated === false || kitInChecklist ? undefined : data?.status?.recovery_kit_confirmed} />
+			<OffsiteWarningBanner offsite={data?.status?.offsite} />
+		{/if}
 	{/if}
 
 	{#if loading}

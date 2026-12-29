@@ -69,6 +69,25 @@ test.describe('Dashboard', () => {
     await mockDashboardRoutes(page);
   });
 
+  test('export-only installs show the export folder link and overdue jobs', async ({ page }) => {
+    const job = { ...mockJobs[0], type: 'db_export', name: 'Local exports', targets: [] };
+    await page.route('**/api/jobs', route => route.fulfill({ json: { items: [job], jobs: [job], total: 1 } }));
+    await page.route('**/api/status', route => route.fulfill({
+      json: {
+        status: 'ok', setup_completed: true, targets_configured: 0,
+        backup_freshness: {
+          stale: true,
+          stale_jobs: [{ job_id: job.id, job_type: job.type, job_name: job.name, last_good_at: null, threshold_hours: 15 }],
+        },
+      },
+    }));
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(page.getByRole('link', { name: 'Settings → Jobs' })).toHaveAttribute('href', '/settings/jobs');
+    await expect(page.getByText('Database exports are overdue')).toBeVisible();
+    await expect(page.getByRole('link', { name: /last good export/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Run Backup', exact: true })).toHaveCount(0);
+  });
+
   test('dashboard page loads successfully', async ({ page }) => {
     await page.goto('/', { waitUntil: 'networkidle' });
 
