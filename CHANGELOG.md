@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Added
+- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards the offsite setup checklist.
+
 ## [0.7.8] - 2026-12-30
 
 Arkive 0.7.8 backs up Plex's library database again. 0.7.7 left it out of every backup.

@@ -878,3 +878,10 @@ class TestOffsiteNotification:
 
 def _healthy_freshness():
     return {"stale": False, "healthy": True, "checked_at": "2026-11-01T00:00:00Z", "stale_jobs": [], "jobs": []}
+
+
+async def test_named_rclone_remote_is_not_assumed_offsite(db, tmp_path):
+    await _add_target(db, tmp_path, "remote", "rclone", {"remote_name": "pcloud"})
+    result = await _evaluate(db, tmp_path)
+    assert result["has_offsite_copy"] is False
+    assert result["uncertain"] is True

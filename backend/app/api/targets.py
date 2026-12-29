@@ -28,6 +28,7 @@ from app.core.dependencies import (
 )
 from app.core.security import decrypt_config, encrypt_config
 from app.models.targets import TargetCreate, TargetUpdate
+from app.services.repo_paths import existing_remote, rclone_remote_name
 from app.utils.mounts import ephemeral_path_reason, read_only_mount_for
 
 logger = logging.getLogger("arkive.api.targets")
@@ -67,7 +68,7 @@ OAUTH_PROVIDERS = {
     },
 }
 
-VALID_TYPES = {"b2", "dropbox", "gdrive", "s3", "local", "sftp", "wasabi"}
+VALID_TYPES = {"b2", "dropbox", "gdrive", "s3", "local", "sftp", "wasabi", "rclone"}
 
 
 def _validate_target_id(target_id: str) -> None:
@@ -249,6 +250,11 @@ def _validate_provider_config(provider: str, config: dict) -> list[str]:
     elif provider == "gdrive":
         if not config.get("client_id"):
             errors.append("Client ID is required")
+    elif provider == "rclone":
+        try:
+            existing_remote(config)
+        except ValueError as exc:
+            errors.append(str(exc))
     elif provider == "wasabi":
         if not config.get("access_key"):
             errors.append("Access Key is required")
@@ -575,7 +581,8 @@ async def delete_target(
     await db.commit()
 
     # Drop the rclone.conf section so deleted credentials don't linger on disk.
-    await _remove_rclone_section(cloud_manager, target_id)
+    if row["type"] != "rclone":
+        await _remove_rclone_section(cloud_manager, target_id)
 
     if event_bus is not None:
         await event_bus.publish("target.deleted", {"target_id": target_id, "name": target_name})
@@ -628,7 +635,7 @@ async def test_connection_inline(
         # Don't leak internal error details to client
         return {"success": False, "message": "Connection test failed. Check server logs for details."}
     finally:
-        if cloud_manager is not None:
+        if cloud_manager is not None and body.type != "rclone":
             try:
                 await cloud_manager.remove_target_config(temp_id)
             except Exception as e:
@@ -663,7 +670,7 @@ async def test_target(
             # so keep them off the event loop.
             success, message = await asyncio.to_thread(_probe_local_write, target_config.get("path", ""))
 
-        elif target_type in ("b2", "s3", "sftp", "dropbox", "gdrive", "wasabi"):
+        elif target_type in ("b2", "s3", "sftp", "dropbox", "gdrive", "wasabi", "rclone"):
             if cloud_manager is not None:
                 test_target_dict = {"id": target_id, "type": target_type, "config": target_config}
                 try:
@@ -752,7 +759,7 @@ async def get_target_usage(
     from app.utils.subprocess_runner import run_command
 
     about_result = await run_command(
-        ["rclone", "about", f"{target_id}:", "--json"],
+        ["rclone", "about", f"{rclone_remote_name(usage_target)}:", "--json"],
         env=env,
         timeout=30,
     )

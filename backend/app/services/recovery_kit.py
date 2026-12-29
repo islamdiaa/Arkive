@@ -118,6 +118,12 @@ def _instructions(targets: list[dict], dump_dir: str) -> list[str]:
             "name is the part between `rclone:` and the next colon in the repository string, using your "
             "provider credentials (not included in this kit)."
         )
+    if any(t["type"] == "rclone" for t in targets):
+        steps.append(
+            "Existing rclone remotes: recreate the named remote or restore its administrator-managed "
+            "rclone configuration separately. The kit does not contain its credentials. For Arkive, "
+            "place the configuration in /config/rclone.conf before recreating the target."
+        )
     if any(t["type"] == "local" for t in targets):
         steps.append(
             "Local repositories: the host path is where the repository lives on this server's disks. "

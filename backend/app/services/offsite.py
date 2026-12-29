@@ -540,6 +540,8 @@ async def evaluate_offsite(
             else:
                 reason = host_locality(host, identity)
                 placed = reason is not None or host_is_placed(host, identity)
+        elif target_type == "rclone":
+            placed = False  # A named remote can point to local storage, too.
         # Cloud providers and unknown types are not on this server.
 
         info = {"id": target_id, "name": name, "type": target_type}

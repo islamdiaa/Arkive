@@ -26,7 +26,7 @@ export interface BackupJob {
 export interface StorageTarget {
   id: string;
   name: string;
-  type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi';
+  type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi' | 'rclone';
   enabled: boolean;
   /** Backend writes 'ok' / 'error' after a test; 'unknown' until tested. */
   status: 'ok' | 'healthy' | 'error' | 'unknown' | string;

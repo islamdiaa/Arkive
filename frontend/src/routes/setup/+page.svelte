@@ -31,7 +31,7 @@
 	let scanDone = false;
 
 	// Step 3: Storage destination (BYOS)
-	type StorageProvider = 'b2' | 's3' | 'wasabi' | 'dropbox' | 'gdrive' | 'sftp' | 'local';
+	type StorageProvider = 'b2' | 's3' | 'wasabi' | 'rclone' | 'dropbox' | 'gdrive' | 'sftp' | 'local';
 	let storageProvider: StorageProvider | '' = '';
 
 	// Provider credentials
@@ -61,6 +61,8 @@
 	let sftpPassword = '';
 	let sftpPath = '/backups/arkive';
 
+	let rcloneName = '';
+	let rclonePath = '';
 	let localPath = '/mnt/user/backups';
 
 	// Step 4: Schedules (staggered so jobs don't contend for the backup lock)
@@ -81,6 +83,7 @@
 		{ value: 'dropbox', label: 'Dropbox', desc: 'Connect your Dropbox account via OAuth.', icon: '📦' },
 		{ value: 'gdrive', label: 'Google Drive', desc: 'Use your Google Drive storage.', icon: '🔺' },
 		{ value: 'sftp', label: 'SFTP Server', desc: 'Any SSH/SFTP accessible server.', icon: '🖥️' },
+		{ value: 'rclone', label: 'Existing rclone remote', desc: 'Use a remote configured in /config/rclone.conf.', icon: '☁️' },
 		{ value: 'local', label: 'Local Path', desc: 'Local or network-mounted directory.', icon: '📁' },
 	];
 
@@ -92,7 +95,7 @@
 		void wasabiAccessKey; void wasabiSecretKey; void wasabiBucket;
 		void dropboxToken; void gdriveToken; void gdriveClientId;
 		void sftpHost; void sftpUsername;
-		void localPath;
+		void localPath; void rcloneName; void rclonePath;
 		return isStorageValid();
 	})();
 
@@ -183,6 +186,7 @@
 			case 'dropbox': return { type: 'dropbox', token: dropboxToken };
 			case 'gdrive': return { type: 'gdrive', client_id: gdriveClientId.trim(), client_secret: gdriveClientSecret, token: gdriveToken };
 			case 'sftp': return { type: 'sftp', host: sftpHost, port: sftpPort, username: sftpUsername, password: sftpPassword, remote_path: sftpPath };
+			case 'rclone': return { type: 'rclone', remote_name: rcloneName.trim(), remote_path: rclonePath.trim() };
 			case 'local': return { type: 'local', path: localPath };
 			default: return {};
 		}
@@ -212,6 +216,7 @@
 			case 'dropbox': return !!dropboxToken;
 			case 'gdrive': return !!(gdriveClientId.trim() && gdriveToken);
 			case 'sftp': return !!(sftpHost && sftpUsername);
+			case 'rclone': return /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(rcloneName.trim());
 			case 'local': return !!localPath;
 			default: return false;
 		}
@@ -518,7 +523,11 @@
 						</div>
 					</div>
 
-				{:else if storageProvider === 'local'}
+                {:else if storageProvider === 'rclone'}
+                    <p class="text-sm text-text-secondary">Configure your remote in /config/rclone.conf before continuing.</p>
+                    <div><label for="rclone-name" class="block text-sm text-text-secondary mb-1">Remote name</label><input id="rclone-name" bind:value={rcloneName} class="input font-mono" placeholder="pcloud" /></div>
+                    <div><label for="rclone-path" class="block text-sm text-text-secondary mb-1">Remote directory (relative)</label><input id="rclone-path" bind:value={rclonePath} class="input font-mono" placeholder="backup/arkive" /></div>
+                {:else if storageProvider === 'local'}
 					<div class="space-y-3 border-t border-border pt-4">
 						<div>
 							<label for="local-path" class="block text-sm text-text-secondary mb-1">Local Path</label>

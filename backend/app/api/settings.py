@@ -909,6 +909,11 @@ async def import_config(
 
             status = str(t.get("status") or "unknown")
             provider_errors = _validate_provider_config(ttype, cfg)
+            if ttype == "rclone" and provider_errors:
+                warnings.append(f"Skipped target '{name}': {'; '.join(provider_errors)}")
+                if tid in existing_targets:
+                    kept_ids.add(tid)
+                continue
             if missing_secrets:
                 status = "needs_credentials"
                 warnings.append(
@@ -1123,6 +1128,8 @@ async def import_config(
     # Post-commit side effects: rclone remotes and the live scheduler.
     if cloud_manager is not None:
         for tid in removed_target_ids:
+            if existing_targets[tid]["type"] == "rclone":
+                continue
             try:
                 await cloud_manager.remove_target_config(tid)
             except Exception as exc:
