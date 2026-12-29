@@ -1827,3 +1827,32 @@ async def test_mysql_system_schema_dump_is_counted_in_its_own_schema(tmp_path):
     # The query that counts tables (the drill's login check also uses -e).
     count = [c for c in docker.created[0].execs if c[0][0] == "mariadb" and "information_schema" in c[0][-1]][0][0]
     assert count[-1].endswith("AND table_schema = 'mysql'")
+
+
+@pytest.mark.asyncio
+async def test_drill_without_backup_engine_or_storage_target(tmp_path):
+    cfg = await _make_cfg(tmp_path, targets=())
+    data = _sqlite_bytes(tmp_path)
+
+    class MemoryProvider:
+        async def select_snapshot(self):
+            return rd.DrillSnapshot("immutable-id", "memory")
+
+        async def list_files(self, snapshot):
+            return {"app.db": {"size": len(data)}, DUMP_MANIFEST_NAME: {}}
+
+        async def read_manifest(self, snapshot, scratch):
+            return {"dumps": [_entry("app.db", "app", "sqlite", "db")]}
+
+        async def restore_files(self, snapshot, names, destination):
+            assert snapshot.id == "immutable-id"
+            destination.mkdir()
+            for name in names:
+                (destination / name).write_bytes({"app.db": data}[name])
+            return destination
+
+    engine = RestoreDrillEngine(cfg, provider=MemoryProvider())
+    summary = await engine.run_drill()
+    assert summary["databases_passed"] == 1
+    assert (await _rows(cfg, "SELECT snapshot_id FROM restore_drills"))[0]["snapshot_id"] == "memory"
+    assert not list(cfg.restore_dir.iterdir())

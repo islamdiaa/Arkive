@@ -41,21 +41,25 @@ import aiosqlite
 
 from app.core.activity import log_activity
 from app.core.config import ArkiveConfig
-from app.core.security import decrypt_config
 from app.services import sqlite_checks
-from app.services.backup_engine import ResticError
 from app.services.db_dumper import dump_prefix, mysql_login_refused
 from app.services.lock_manager import BackupLockManager
 from app.services.mysql_accounts import ACCOUNTS_DB_NAME, ACCOUNTS_KIND
 from app.services.settings_store import get_int_setting
+from app.services.snapshot_provider import DUMP_MANIFEST_NAME as DUMP_MANIFEST_NAME
+from app.services.snapshot_provider import MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from app.services.snapshot_provider import (
+    DrillRepositoryError,
+    DrillSnapshot,
+    NoDrillSnapshot,
+    ResticProvider,
+    SnapshotProvider,
+)
 from app.utils.mounts import host_path_for, running_in_container
 from app.utils.redact import redact_credentials
 
 logger = logging.getLogger("arkive.restore_drill")
 
-# Written into the dump directory by DBDumper (read here as plain JSON so this
-# module doesn't depend on the dumper's import surface).
-DUMP_MANIFEST_NAME = "arkive-dumps-manifest.json"
 DRILL_LABEL = "arkive.drill"
 DRILL_DIR_PREFIX = "drill-"
 # Ownership marker written into every drill scratch dir; the startup sweep only
@@ -67,7 +71,6 @@ MIB = 1024 * 1024
 # Without a host path for the restore dir, the drill database lives in
 # Docker's own storage (docker.img on Unraid), so only small dumps are drilled.
 NO_HOST_PATH_MAX_BYTES = 512 * MIB
-MAX_MANIFEST_BYTES = 16 * MIB
 
 SQL_SERVER_TYPES = frozenset({"postgres", "mariadb", "mysql"})
 DRILLABLE_TYPES = SQL_SERVER_TYPES | {"sqlite"}
@@ -367,10 +370,6 @@ class DrillSkip(Exception):  # noqa: N818 - control flow, not an error
 
 class DrillFailure(Exception):  # noqa: N818 - a test result, not an error
     """The dump itself is broken (corrupt, truncated, does not load)."""
-
-
-class DrillRepositoryError(Exception):
-    """The backup repository could not be read (listing or restore failed)."""
 
 
 # ---------------------------------------------------------------------------
@@ -928,9 +927,10 @@ class RestoreDrillEngine:
         notifier=None,
         event_bus=None,
         lock_manager: BackupLockManager | None = None,
+        provider: SnapshotProvider | None = None,
     ):
         self.config = config
-        self.backup_engine = backup_engine
+        self.provider = provider or (ResticProvider(config, backup_engine) if backup_engine is not None else None)
         self.docker_client = docker_client
         self.notifier = notifier
         self.event_bus = event_bus
@@ -1063,33 +1063,23 @@ class RestoreDrillEngine:
             max_databases = await get_int_setting(db, "restore_drill_max_databases", minimum=1)
             max_dump_mb = await get_int_setting(db, "restore_drill_max_dump_mb", minimum=1)
 
-        if self.backup_engine is None:
+        if self.provider is None:
             return outcome.skip("backup engine not available")
         if not await self._wait_until_idle():
             return outcome.skip("a backup or restore was still running; drill postponed")
 
-        targets = await self._load_targets()
-        if not targets:
-            return outcome.skip("no enabled storage targets")
+        provider = self.provider
         try:
-            found = await self._find_dump_snapshot(targets)
+            snapshot = await provider.select_snapshot()
+            outcome.target_id = snapshot.target.get("id")
+            outcome.target_name = snapshot.target.get("name") or outcome.target_id
+            short_id = outcome.snapshot_id = snapshot.display_id
+            files = await provider.list_files(snapshot)
+            manifest = await provider.read_manifest(snapshot, drill_dir) if DUMP_MANIFEST_NAME in files else None
+        except NoDrillSnapshot as exc:
+            return outcome.skip(str(exc))
         except DrillRepositoryError as exc:
             return self._repository_failure(outcome, exc)
-        if found is None:
-            return outcome.skip("no snapshot contains database dumps")
-        target, snapshot_id, short_id, entries = found
-        outcome.target_id = target.get("id")
-        outcome.target_name = target.get("name") or target.get("id")
-        outcome.snapshot_id = short_id
-
-        files = {e["name"]: e for e in entries if e.get("type") == "file" and e.get("name")}
-        candidates: list[DumpCandidate] = []
-        manifest = None
-        if DUMP_MANIFEST_NAME in files:
-            try:
-                manifest = await self._read_manifest(target, snapshot_id, short_id, drill_dir)
-            except DrillRepositoryError as exc:
-                return self._repository_failure(outcome, exc)
         if manifest is not None:
             candidates = candidates_from_manifest(manifest, files)
         else:
@@ -1112,7 +1102,7 @@ class RestoreDrillEngine:
         for index, cand in enumerate(chosen):
             roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
             result = await self._drill_one(
-                drill_id, index, cand, target, snapshot_id, drill_dir, host_restore_dir, roles=roles
+                drill_id, index, cand, provider, snapshot, drill_dir, host_restore_dir, roles=roles
             )
             outcome.results.append(result)
 
@@ -1143,11 +1133,6 @@ class RestoreDrillEngine:
 
     @staticmethod
     def _repository_failure(outcome: DrillOutcome, exc: Exception) -> DrillOutcome:
-        target = getattr(exc, "target", None)
-        if target:
-            outcome.target_id = target.get("id")
-            outcome.target_name = target.get("name") or target.get("id")
-        outcome.snapshot_id = getattr(exc, "snapshot_id", None) or outcome.snapshot_id
         outcome.status = "failed"
         outcome.error_message = redact_credentials(str(exc))[:1000]
         return outcome
@@ -1163,8 +1148,8 @@ class RestoreDrillEngine:
         drill_id: str,
         index: int,
         cand: DumpCandidate,
-        target: dict,
-        snapshot_id: str,
+        provider: SnapshotProvider,
+        snapshot: DrillSnapshot,
         drill_dir: Path,
         host_restore_dir: str | None,
         roles: DumpCandidate | None = None,
@@ -1180,25 +1165,14 @@ class RestoreDrillEngine:
                     f"not enough free space in {self.config.restore_dir} "
                     f"({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
                 )
-            dump_dir = str(self.config.dump_dir).rstrip("/")
-            restore_to = work / "restore"
             files = [cand.file] + ([roles.file] if roles else [])
-            result = await self.backup_engine.restore(
-                target=target,
-                snapshot_id=snapshot_id,
-                paths=[f"{dump_dir}/{name}" for name in files],
-                restore_to=str(restore_to),
-            )
-            if result.get("status") != "success":
-                raise DrillFailure(
-                    f"restore from the repository failed: {result.get('error') or 'restic returned an error'}"
-                )
-            restored = restore_to / dump_dir.lstrip("/") / cand.file
+            directory = await provider.restore_files(snapshot, files, work / "restore")
+            restored = directory / cand.file
             if not await asyncio.to_thread(restored.is_file):
                 raise DrillFailure("dump file missing after restore")
             restored_roles = None
             if roles is not None:
-                restored_roles = restore_to / dump_dir.lstrip("/") / roles.file
+                restored_roles = directory / roles.file
                 if not await asyncio.to_thread(restored_roles.is_file):
                     raise DrillFailure(f"roles dump {roles.file} missing after restore")
             if cand.db_type == "sqlite":
@@ -1216,7 +1190,7 @@ class RestoreDrillEngine:
                 )
         except DrillSkip as exc:
             status, detail = "skipped", str(exc)
-        except DrillFailure as exc:
+        except (DrillFailure, DrillRepositoryError) as exc:
             status, detail = "failed", str(exc)
         except Exception as exc:
             if type(exc).__name__ == "DockerUnavailableError":
@@ -1788,121 +1762,6 @@ class RestoreDrillEngine:
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(self.idle_poll_seconds)
-
-    async def _load_targets(self) -> list[dict]:
-        async with aiosqlite.connect(self.config.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM storage_targets WHERE enabled = 1 ORDER BY created_at, rowid")
-            rows = [dict(r) for r in await cursor.fetchall()]
-        # Local targets restore fastest; otherwise keep the configured order.
-        rows.sort(key=lambda t: 0 if t.get("type") == "local" else 1)
-        targets = []
-        for row in rows:
-            try:
-                row["config"] = decrypt_config(row.get("config") or "{}", str(self.config.config_dir))
-            except Exception as exc:
-                logger.warning("Drill: cannot decrypt config of target %s: %s", row.get("name"), exc)
-                continue
-            targets.append(row)
-        return targets
-
-    async def _find_dump_snapshot(self, targets: list[dict]):
-        dump_dir = os.path.normpath(str(self.config.dump_dir))
-
-        def covers(paths) -> bool:
-            for p in paths or []:
-                norm = os.path.normpath(str(p))
-                if norm == dump_dir or dump_dir.startswith(norm.rstrip("/") + "/"):
-                    return True
-            return False
-
-        errors: list[str] = []
-        for target in targets:
-            name = target.get("name") or target.get("id")
-            try:
-                snapshots = await self._list_snapshots(target)
-            except Exception as exc:
-                # An unreachable/locked/corrupt repository is not an empty one.
-                logger.warning("Drill: listing snapshots on %s failed: %s", name, exc)
-                errors.append(f"{name}: {exc}")
-                continue
-            matching = [s for s in snapshots or [] if isinstance(s, dict) and covers(s.get("paths"))]
-            if not matching:
-                continue
-            snap = matching[-1]  # restic lists snapshots oldest first
-            snapshot_id = str(snap.get("id") or snap.get("short_id") or "")
-            if not snapshot_id:
-                continue
-            short_id = str(snap.get("short_id") or snapshot_id[:8])
-            try:
-                # strict: a failed listing raises instead of looking like an
-                # empty dump directory (whatever path the snapshot covers).
-                entries = await self.backup_engine.ls(target, snapshot_id, dump_dir, strict=True)
-            except ResticError as exc:
-                error = DrillRepositoryError(f"could not list {dump_dir} in snapshot {short_id} on {name}: {exc}")
-                error.target, error.snapshot_id = target, short_id
-                raise error from exc
-            return target, snapshot_id, short_id, entries or []
-        if errors:
-            raise DrillRepositoryError("could not list snapshots: " + "; ".join(errors))
-        return None
-
-    async def _list_snapshots(self, target: dict) -> list[dict]:
-        """Snapshots of ``target``; raises when restic fails (never [] on error)."""
-        lister = getattr(self.backup_engine, "list_snapshots", None)
-        if lister is None:
-            return await self.backup_engine.snapshots(target)
-        return await lister(target)
-
-    async def _read_manifest(self, target: dict, snapshot_id: str, short_id: str, drill_dir: Path) -> dict | None:
-        """The dump manifest stored in the snapshot.
-
-        Raises DrillRepositoryError when it cannot be restored or is corrupt
-        (the repository is what a drill tests). Returns None only for a
-        manifest in a format this version doesn't understand (inference is
-        used instead).
-        """
-        dump_dir = str(self.config.dump_dir).rstrip("/")
-        restore_to = drill_dir / "manifest"
-
-        def failure(message: str) -> DrillRepositoryError:
-            error = DrillRepositoryError(message)
-            error.target, error.snapshot_id = target, short_id
-            return error
-
-        try:
-            await asyncio.to_thread(restore_to.mkdir, parents=True, exist_ok=True)
-            result = await self.backup_engine.restore(
-                target=target,
-                snapshot_id=snapshot_id,
-                paths=[f"{dump_dir}/{DUMP_MANIFEST_NAME}"],
-                restore_to=str(restore_to),
-            )
-            if result.get("status") != "success":
-                raise failure(
-                    f"restoring the dump manifest from snapshot {short_id} failed: "
-                    f"{result.get('error') or 'restic returned an error'}"
-                )
-            path = restore_to / dump_dir.lstrip("/") / DUMP_MANIFEST_NAME
-
-            def _load() -> dict | None:
-                if not path.is_file():
-                    raise failure(f"the dump manifest is missing after restoring it from snapshot {short_id}")
-                if path.stat().st_size > MAX_MANIFEST_BYTES:
-                    logger.warning("Drill: dump manifest is implausibly large; inferring from history")
-                    return None
-                try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except (ValueError, UnicodeDecodeError) as exc:
-                    raise failure(f"the dump manifest in snapshot {short_id} is unreadable: {exc}") from exc
-                if isinstance(data, dict) and isinstance(data.get("dumps"), list):
-                    return data
-                logger.warning("Drill: unrecognised dump manifest format; inferring from history")
-                return None
-
-            return await asyncio.to_thread(_load)
-        finally:
-            await asyncio.to_thread(shutil.rmtree, restore_to, True)
 
     async def _known_databases(self) -> tuple[list[dict], dict[str, str]]:
         known: list[dict] = []
