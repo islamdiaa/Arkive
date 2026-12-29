@@ -1619,9 +1619,9 @@ class DBDumper:
                     f"SQLite integrity check failed on the copy: {detail or 'no output'}", "failed", dump_path
                 )
             if check.status == "unverifiable":
-                # An app-specific collation/extension (Plex icu_root), or a
-                # table written for a newer SQLite: this sqlite3 binary cannot
-                # check the copy, which is not corruption.
+                # An app-specific collation or tokenizer (Plex), a full-text
+                # index out of step with its table, or a table written for a
+                # newer SQLite. The tables this SQLite can check have no damage.
                 integrity = "skipped"
                 integrity_detail = "unverifiable"
             else:

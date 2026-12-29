@@ -7,7 +7,8 @@ back, using real database servers and a real Arkive instance:
    discovered, dumped, or swept by the Arkive under test)
 2. starts the fixtures: Postgres 16 and 17, MariaDB 11.4 (with and without
    `MARIADB_DATABASE`), LinuxServer's MariaDB image (`latest`), MySQL 8.4, an
-   app that holds SQLite databases open in WAL mode, and Redis 7.4 and 6.2
+   app that holds SQLite databases open in WAL mode and has full-text tables
+   with its own tokenizer, and Redis 7.4 and 6.2
    with the append-only file and 8.0 without it
 3. sets Arkive up through its API and runs the `full` backup job
 4. restores `/config/dumps` from the snapshot through the restore API

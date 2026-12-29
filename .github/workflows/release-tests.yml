@@ -37,6 +37,7 @@ on:
       - "backend/app/services/redis_swap.py"
       - "backend/app/services/restore_drill.py"
       - "backend/app/services/restore_plan.py"
+      - "backend/app/services/sqlite_checks.py"
       - "profiles/**"
       - "scripts/upgrade-path-test.py"
       - "scripts/restore-roundtrip/**"
