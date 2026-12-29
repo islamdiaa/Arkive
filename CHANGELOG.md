@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- Apply watched-directory exclusions to file backups. Clear exact legacy suggested exclusion sets on upgrade and stop suggesting `*.log`; invalid saved patterns produce a partial run with a warning instead of preventing uploads.
+
 ## [0.7.8] - 2026-12-30
 
 Arkive 0.7.8 backs up Plex's library database again. 0.7.7 left it out of every backup.

@@ -236,3 +236,49 @@ async def test_run_migrations_cli_command(tmp_path):
     assert result.exit_code == 0, f"CLI exited with {result.exit_code}:\n{result.output}"
     output = result.output.lower()
     assert "up to date" in output or "applied" in output, f"Expected migration status output, got:\n{result.output}"
+
+
+@pytest.mark.asyncio
+async def test_migration_10_clears_only_exact_legacy_suggestion_sets(db_path, monkeypatch):
+    from app.core.database import MIGRATIONS, init_db, run_migrations
+
+    await init_db(db_path)
+    with monkeypatch.context() as legacy:
+        legacy.delitem(MIGRATIONS, 10)
+        await run_migrations(db_path)
+
+    cases = [
+        ('["*.log"]', 1, "[]"),
+        ('["cache/", "*.log"]', 1, "[]"),
+        ('["thumbs/", "*.log", "cache/"]', 0, "[]"),
+        ('["*.log", "cache/", "thumbs/", "*.tmp"]', 1, None),
+        ('["*.log", "thumbs/"]', 1, None),
+        ('["*.log", "*.log"]', 1, None),
+        ('["cache/", "thumbs/"]', 1, None),
+        ('["*.log", "/etc"]', 1, None),
+        ('["[Cc]ache"]', 1, None),
+        ('{"pattern":"*.log"}', 1, None),
+        ('"*.log"', 1, None),
+        ("null", 1, None),
+        ("not json", 1, None),
+        ("[]", 1, None),
+    ]
+    async with aiosqlite.connect(db_path) as db:
+        await db.executemany(
+            "INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled) VALUES (?, ?, ?, ?, ?)",
+            [(str(i), f"/data/{i}", f"Dir {i}", patterns, enabled) for i, (patterns, enabled, _) in enumerate(cases)],
+        )
+        await db.commit()
+    assert await run_migrations(db_path) == 1
+    async with aiosqlite.connect(db_path) as db:
+        cursor = await db.execute("SELECT id, path, label, exclude_patterns, enabled FROM watched_directories")
+        rows = {r[0]: tuple(r[1:]) for r in await cursor.fetchall()}
+        for i, (patterns, enabled, expected) in enumerate(cases):
+            assert rows[str(i)] == (f"/data/{i}", f"Dir {i}", expected or patterns, enabled)
+        # An explicit choice made after upgrade is never cleared by a restart.
+        await db.execute("UPDATE watched_directories SET exclude_patterns = '[\"*.log\"]' WHERE id = '0'")
+        await db.commit()
+    assert await run_migrations(db_path) == 0
+    async with aiosqlite.connect(db_path) as db:
+        cursor = await db.execute("SELECT exclude_patterns FROM watched_directories WHERE id = '0'")
+        assert (await cursor.fetchone())[0] == '["*.log"]'

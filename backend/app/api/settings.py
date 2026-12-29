@@ -25,6 +25,7 @@ from app.services.freshness import ping_heartbeat
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
 from app.utils.cron import next_fire_times, schedule_problem
+from app.utils.directory_excludes import normalize_directory_patterns
 
 logger = logging.getLogger("arkive.api.settings")
 router = APIRouter(prefix="/settings", tags=["settings"], dependencies=[Depends(require_auth)])
@@ -835,6 +836,20 @@ async def import_config(
             raise HTTPException(status_code=400, detail=f"'{name}' must be a list")
         return [item for item in value if isinstance(item, dict)]
 
+    # Validate directory filters before changing any imported settings. An
+    # invalid filter must not silently remove a source or broaden its backup.
+    imported_dirs = _section("watched_directories")
+    for directory in imported_dirs:
+        raw_patterns = directory.get("exclude_patterns", [])
+        try:
+            if isinstance(raw_patterns, str):
+                raw_patterns = json.loads(raw_patterns)
+            directory["exclude_patterns"] = normalize_directory_patterns(raw_patterns)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                422, f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}"
+            ) from exc
+
     # --- Settings ---
     for setting in _section("settings"):
         key = setting.get("key")
@@ -1015,7 +1030,6 @@ async def import_config(
             await db.execute("DELETE FROM backup_jobs WHERE id = ?", (jid,))
 
     # --- Watched Directories ---
-    imported_dirs = _section("watched_directories")
     if imported_dirs:
         await db.execute("DELETE FROM watched_directories")
         seen_paths: set[str] = set()
@@ -1041,7 +1055,7 @@ async def import_config(
                     _safe_id(d.get("id")),
                     path,
                     _CONTROL_RE.sub("", str(d.get("label") or os.path.basename(path) or "Unnamed")),
-                    json.dumps([str(x) for x in _as_list(d.get("exclude_patterns"))]),
+                    json.dumps(d["exclude_patterns"]),
                     1 if d.get("enabled", True) else 0,
                     d.get("size_bytes"),
                     d.get("file_count"),

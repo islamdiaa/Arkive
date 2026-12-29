@@ -15,6 +15,14 @@
 	let error = '';
 	let newPath = '';
 	let newLabel = '';
+	let newExcludes = '';
+	let editingId = '';
+	let editExcludes = '';
+	let savingExcludes = false;
+
+	function parseExcludes(text: string): string[] {
+		return [...new Set(text.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+	}
 	let addingPaths = new Set<string>();
 	let addingManual = false;
 	let removingId = '';
@@ -82,12 +90,13 @@
 			await api.addDirectory({
 				path: newPath,
 				label: newLabel || newPath.split('/').pop() || newPath,
-				exclude_patterns: [],
+				exclude_patterns: parseExcludes(newExcludes),
 				enabled: true
 			});
 			addToast({ type: 'success', message: 'Directory added' });
 			newPath = '';
 			newLabel = '';
+			newExcludes = '';
 			const result = await api.listDirectories();
 			directories = result.directories || [];
 			// Remove from suggestions if it was there.
@@ -100,12 +109,39 @@
 		addingManual = false;
 	}
 
+	function startEdit(dir: any) {
+		editingId = dir.id;
+		editExcludes = (dir.exclude_patterns || []).join('\n');
+	}
+
+	async function saveExcludes(dir: any) {
+		if (savingExcludes) return;
+		savingExcludes = true;
+		try {
+			const patterns = parseExcludes(editExcludes);
+			await api.updateDirectory(dir.id, {
+				path: dir.path,
+				label: dir.label ?? dir.path,
+				enabled: dir.enabled,
+				exclude_patterns: patterns
+			});
+			directories = directories.map(d => d.id === dir.id ? { ...d, exclude_patterns: patterns } : d);
+			editingId = '';
+			addToast({ type: 'success', message: 'Exclusions saved' });
+		} catch (e: any) {
+			addToast({ type: 'error', message: e.message || 'Failed to save exclusions' });
+		} finally {
+			savingExcludes = false;
+		}
+	}
+
 	async function removeDir(id: string) {
 		if (removingId) return;
 		removingId = id;
 		try {
 			await api.deleteDirectory(id);
 			directories = directories.filter(d => d.id !== id);
+			if (editingId === id) editingId = '';
 			addToast({ type: 'success', message: 'Directory removed' });
 		} catch (e: any) {
 			addToast({ type: 'error', message: e.message || 'Failed to remove directory' });
@@ -183,6 +219,9 @@
 										&middot; {suggestion.file_count.toLocaleString()}{suggestion.file_count >= 5000 ? '+' : ''} files
 									{/if}
 								</p>
+								{#if suggestion.recommended_excludes?.length}
+									<p class="text-xs text-text-secondary mt-1">Excludes: {suggestion.recommended_excludes.join(', ')}</p>
+								{/if}
 							</div>
 						</div>
 						<button
@@ -202,7 +241,7 @@
 	<!-- Manual Add -->
 	<div class="card">
 		<h3 class="font-semibold text-text mb-4">Add Directory Manually</h3>
-		<div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
 			<div class="md:col-span-1">
 				<FormInput
 					id="new-dir-path"
@@ -220,12 +259,17 @@
 					placeholder="Scripts"
 				/>
 			</div>
-			<div>
-				<button on:click={addDir} disabled={!newPath || addingManual} class="btn-primary w-full disabled:opacity-50">
-					{addingManual ? 'Adding...' : 'Add'}
-				</button>
-			</div>
 		</div>
+		<div class="mt-3 space-y-1">
+			<label for="new-dir-excludes" class="text-sm font-medium text-text">Exclude patterns (optional, one per line)</label>
+			<textarea id="new-dir-excludes" bind:value={newExcludes} rows="3"
+				placeholder="*.tmp&#10;./data/&#10;cache/"
+				class="w-full bg-bg-input border border-border rounded-md p-2 text-sm text-text font-mono"></textarea>
+			<p class="text-xs text-text-secondary">Relative to this directory: *.tmp and cache/ match at any depth; ./data/ matches only at the root. Use * and ? for name wildcards, ** for recursive paths. No absolute paths, parent traversal, negation, brackets or backslashes.</p>
+		</div>
+		<button on:click={addDir} disabled={!newPath || addingManual} class="btn-primary mt-3 disabled:opacity-50">
+			{addingManual ? 'Adding...' : 'Add'}
+		</button>
 	</div>
 
 	<!-- Watched Directories List -->
@@ -242,30 +286,48 @@
 		</div>
 	{:else}
 		<div>
-			<h3 class="font-semibold text-text mb-3">Watched Directories ({directories.length})</h3>
+			<h3 class="font-semibold text-text mb-1">Watched Directories ({directories.length})</h3>
+			<p class="text-xs text-text-secondary mb-3">Saved exclusions apply to future file backups. Review previously saved patterns before your next backup.</p>
 			<div class="space-y-3">
 				{#each directories as dir}
-					<div class="card flex items-center justify-between">
-						<div class="flex items-center gap-3 min-w-0">
-							<div class="w-8 h-8 rounded-lg bg-bg-surface border border-border flex items-center justify-center shrink-0">
-								<FolderOpen size={14} class="text-text-secondary" />
+					<div class="card">
+						<div class="flex items-center justify-between gap-3">
+							<div class="flex items-center gap-3 min-w-0">
+								<div class="w-8 h-8 rounded-lg bg-bg-surface border border-border flex items-center justify-center shrink-0">
+									<FolderOpen size={14} class="text-text-secondary" />
+								</div>
+								<div class="min-w-0">
+									<p class="text-sm font-medium text-text">{dir.label || dir.path}</p>
+									<p class="text-xs text-text-secondary font-mono mt-0.5 truncate">{dir.path}</p>
+									<p class="text-xs text-text-secondary mt-1 break-all">Excludes: {(dir.exclude_patterns || []).join(', ') || 'None'}</p>
+								</div>
 							</div>
-							<div class="min-w-0">
-								<p class="text-sm font-medium text-text">{dir.label || dir.path}</p>
-								<p class="text-xs text-text-secondary font-mono mt-0.5 truncate">{dir.path}</p>
+							<div class="flex items-center gap-3">
+								<StatusBadge status={dir.enabled ? 'success' : 'warning'} size="sm" />
+								<button on:click={() => startEdit(dir)} disabled={savingExcludes || removingId !== ''}
+									class="btn-secondary text-xs" aria-label="Edit exclusions for {dir.label || dir.path}">Edit exclusions</button>
+								<button
+									on:click={() => removeDir(dir.id)}
+									disabled={removingId !== '' || savingExcludes}
+									class="-m-1.5 p-1.5 rounded text-text-secondary hover:text-danger disabled:opacity-50"
+									aria-label="Remove {dir.label || dir.path}"
+								>
+									<svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+								</button>
 							</div>
 						</div>
-						<div class="flex items-center gap-3">
-							<StatusBadge status={dir.enabled ? 'success' : 'warning'} size="sm" />
-							<button
-								on:click={() => removeDir(dir.id)}
-								disabled={removingId === dir.id}
-								class="-m-1.5 p-1.5 rounded text-text-secondary hover:text-danger disabled:opacity-50"
-								aria-label="Remove {dir.label || dir.path}"
-							>
-								<svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
-							</button>
-						</div>
+						{#if editingId === dir.id}
+							<div class="mt-3 space-y-2">
+								<label for="edit-excludes-{dir.id}" class="text-sm text-text">Exclude patterns for {dir.label || dir.path} (one per line)</label>
+								<textarea id="edit-excludes-{dir.id}" bind:value={editExcludes} rows="4" disabled={savingExcludes}
+									class="w-full bg-bg-input border border-border rounded-md p-2 text-sm text-text font-mono"></textarea>
+								<p class="text-xs text-text-secondary">These filters apply to future file backups, not existing snapshots or separate database dumps.</p>
+								<div class="flex gap-2">
+									<button on:click={() => saveExcludes(dir)} disabled={savingExcludes} class="btn-primary text-xs">{savingExcludes ? 'Saving...' : 'Save exclusions'}</button>
+									<button on:click={() => editingId = ''} disabled={savingExcludes} class="btn-secondary text-xs">Cancel</button>
+								</div>
+							</div>
+						{/if}
 					</div>
 				{/each}
 			</div>

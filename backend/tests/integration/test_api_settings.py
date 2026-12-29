@@ -246,3 +246,27 @@ async def test_cron_preview_invalid(client):
     )
     assert resp.status_code == 400
     assert "invalid" in resp.json().get("detail", resp.json().get("message", "")).lower()
+
+
+async def test_import_rejects_invalid_watched_exclusions_before_replacing_directories(client, tmp_path):
+    headers = auth_headers(await setup_auth(client))
+    created = await client.post(
+        "/api/directories",
+        json={"path": str(tmp_path), "label": "Keep", "exclude_patterns": ["cache/"]},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    payload = {
+        "arkive_config": {
+            "watched_directories": [{"path": str(tmp_path), "label": "Invalid", "exclude_patterns": ["../outside"]}]
+        }
+    }
+    rejected = await client.post(
+        "/api/settings/import",
+        content=yaml.safe_dump(payload),
+        headers={**headers, "Content-Type": "application/x-yaml"},
+    )
+    assert rejected.status_code == 422
+    listed = await client.get("/api/directories", headers=headers)
+    assert listed.json()["directories"][0]["id"] == created.json()["id"]
+    assert listed.json()["directories"][0]["exclude_patterns"] == ["cache/"]

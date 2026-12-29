@@ -231,3 +231,34 @@ async def test_scan_does_not_crash_without_mnt_user(client):
     body = resp.json()
     assert isinstance(body["suggestions"], list)
     assert isinstance(body["directories"], list)
+
+
+async def test_suggestions_do_not_exclude_database_write_ahead_logs(client, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.api import directories
+
+    data = await do_setup(client)
+    paths = {"/mnt/user", "/mnt/user/appdata", "/mnt/user/small", "/mnt/user/large"}
+    # Replace only the endpoint's filesystem view, not os.path process-wide.
+    fake_os = Mock(wraps=os)
+    fake_os.path = Mock(wraps=os.path)
+    fake_os.path.isdir.side_effect = lambda path: path in paths
+    fake_os.listdir.return_value = ["appdata", "small", "large"]
+    monkeypatch.setattr(directories, "os", fake_os)
+    monkeypatch.setattr(
+        directories,
+        "_quick_size",
+        lambda path, **kwargs: (2 * directories.SMALL_DIR_THRESHOLD if path.endswith("large") else 10, 1),
+    )
+    monkeypatch.setattr(directories, "_is_media_dominated", lambda path: False)
+    response = await client.post("/api/directories/scan", headers=auth_headers(data["api_key"]))
+    assert response.status_code == 200
+    body = response.json()
+    suggestions = {item["path"]: item["recommended_excludes"] for item in body["suggestions"]}
+    assert suggestions == {
+        "/mnt/user/appdata": ["cache/", "thumbs/"],
+        "/mnt/user/small": [],
+        "/mnt/user/large": ["cache/"],
+    }
+    assert all("*.log" not in item["recommended_excludes"] for item in body["directories"])
