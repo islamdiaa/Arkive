@@ -248,25 +248,81 @@ async def test_cron_preview_invalid(client):
     assert "invalid" in resp.json().get("detail", resp.json().get("message", "")).lower()
 
 
-async def test_import_rejects_invalid_watched_exclusions_before_replacing_directories(client, tmp_path):
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("patterns", [["[Cc]ache"], ["cache/", "../outside"], ["/etc"]])
+async def test_import_preserves_invalid_watched_exclusions_with_warning(client, tmp_path, version, patterns):
     headers = auth_headers(await setup_auth(client))
-    created = await client.post(
-        "/api/directories",
-        json={"path": str(tmp_path), "label": "Keep", "exclude_patterns": ["cache/"]},
-        headers=headers,
-    )
-    assert created.status_code == 201
     payload = {
         "arkive_config": {
-            "watched_directories": [{"path": str(tmp_path), "label": "Invalid", "exclude_patterns": ["../outside"]}]
+            "version": version,
+            "watched_directories": [{"path": str(tmp_path), "label": "Imported", "exclude_patterns": patterns}],
         }
     }
-    rejected = await client.post(
+    response = await client.post(
         "/api/settings/import",
         content=yaml.safe_dump(payload),
         headers={**headers, "Content-Type": "application/x-yaml"},
     )
-    assert rejected.status_code == 422
+    assert response.status_code == 200
+    assert response.json()["restored"]["watched_directories"] == 1
+    assert any(
+        str(tmp_path) in warning and "Invalid watched directory exclusions" in warning
+        for warning in response.json()["warnings"]
+    )
     listed = await client.get("/api/directories", headers=headers)
-    assert listed.json()["directories"][0]["id"] == created.json()["id"]
-    assert listed.json()["directories"][0]["exclude_patterns"] == ["cache/"]
+    directory = next(d for d in listed.json()["directories"] if d["path"] == str(tmp_path))
+    assert directory["exclude_patterns"] == patterns
+    # Normal directory create/update stays strict.
+    rejected = await client.put(
+        f"/api/directories/{directory['id']}",
+        json={"path": str(tmp_path), "label": "Imported", "exclude_patterns": patterns},
+        headers=headers,
+    )
+    assert rejected.status_code == 422
+
+
+@pytest.mark.parametrize("version", [None, 1, 2])
+async def test_import_legacy_suggested_sets_only(client, tmp_path, version):
+    headers = auth_headers(await setup_auth(client))
+    cases = [
+        (["*.log"], True),
+        (["cache/", "*.log"], True),
+        (["thumbs/", "*.log", "cache/"], True),
+        (["cache/", "thumbs/"], False),
+        (["*.log", "cache/", "custom/"], False),
+        (["*.log", "*.log"], False),
+    ]
+    directories = [
+        {"path": str(tmp_path / str(i)), "exclude_patterns": patterns, "enabled": i != 2}
+        for i, (patterns, _) in enumerate(cases)
+    ]
+    config = {"watched_directories": directories}
+    if version is not None:
+        config["version"] = version
+    response = await client.post(
+        "/api/settings/import",
+        content=yaml.safe_dump({"arkive_config": config}),
+        headers={**headers, "Content-Type": "application/x-yaml"},
+    )
+    assert response.status_code == 200
+    assert response.json()["restored"]["watched_directories"] == len(cases)
+    listed = await client.get("/api/directories", headers=headers)
+    by_path = {d["path"]: d for d in listed.json()["directories"]}
+    for i, (patterns, legacy) in enumerate(cases):
+        expected = [] if version != 2 and legacy else list(dict.fromkeys(patterns))
+        directory = by_path[str(tmp_path / str(i))]
+        assert directory["exclude_patterns"] == expected
+        assert directory["enabled"] == (i != 2)
+    exported = await client.get("/api/settings/export", headers=headers)
+    assert exported.status_code == 200
+    assert yaml.safe_load(exported.text)["arkive_config"]["version"] == 2
+    imported = await client.post(
+        "/api/settings/import",
+        content=exported.content,
+        headers={**headers, "Content-Type": "application/x-yaml"},
+    )
+    assert imported.status_code == 200
+    after = await client.get("/api/directories", headers=headers)
+    assert {d["path"]: d["exclude_patterns"] for d in after.json()["directories"]} == {
+        path: d["exclude_patterns"] for path, d in by_path.items()
+    }

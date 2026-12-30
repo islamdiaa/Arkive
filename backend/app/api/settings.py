@@ -25,7 +25,7 @@ from app.services.freshness import ping_heartbeat
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
 from app.utils.cron import next_fire_times, schedule_problem
-from app.utils.directory_excludes import normalize_directory_patterns
+from app.utils.directory_excludes import clear_legacy_suggested_patterns, normalize_directory_patterns
 
 logger = logging.getLogger("arkive.api.settings")
 router = APIRouter(prefix="/settings", tags=["settings"], dependencies=[Depends(require_auth)])
@@ -664,7 +664,7 @@ async def export_config(db: aiosqlite.Connection = Depends(get_db)):
     """Export the entire Arkive configuration as a YAML file."""
     config = {
         "arkive_config": {
-            "version": 1,
+            "version": 2,
             "exported_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "settings": await _get_all_settings_for_export(db),
             "storage_targets": await _get_all_targets_for_export(db),
@@ -836,19 +836,32 @@ async def import_config(
             raise HTTPException(status_code=400, detail=f"'{name}' must be a list")
         return [item for item in value if isinstance(item, dict)]
 
-    # Validate directory filters before changing any imported settings. An
-    # invalid filter must not silently remove a source or broaden its backup.
+    # Version 1 (including older files without a version) predates working
+    # directory filters. Apply the same exact-set cleanup as schema migration 10.
+    legacy_export = arkive_config.get("version", 1) == 1
     imported_dirs = _section("watched_directories")
     for directory in imported_dirs:
         raw_patterns = directory.get("exclude_patterns", [])
-        try:
-            if isinstance(raw_patterns, str):
+        if isinstance(raw_patterns, str):
+            try:
                 raw_patterns = json.loads(raw_patterns)
+            except ValueError:
+                pass
+        if legacy_export:
+            raw_patterns = clear_legacy_suggested_patterns(raw_patterns)
+        try:
             directory["exclude_patterns"] = normalize_directory_patterns(raw_patterns)
         except (ValueError, TypeError) as exc:
-            raise HTTPException(
-                422, f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}"
-            ) from exc
+            # Keep invalid legacy lists intact; the backup run warns and ignores
+            # the entire list, rather than silently applying only part of it.
+            warnings.append(f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}; preserved")
+            directory["exclude_patterns"] = raw_patterns
+        # YAML can contain values that are not representable in JSON. Fail
+        # before mutating settings, rather than during directory insertion.
+        try:
+            json.dumps(directory["exclude_patterns"])
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, "Watched directory exclusions must be JSON serializable") from exc
 
     # --- Settings ---
     for setting in _section("settings"):

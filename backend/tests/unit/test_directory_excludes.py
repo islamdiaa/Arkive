@@ -9,10 +9,31 @@ from pydantic import ValidationError
 
 from app.models.discovery import DirectoryCreate
 from app.utils.directory_excludes import (
+    clear_legacy_suggested_patterns,
     filter_explicit_sources,
     normalize_directory_patterns,
     scoped_directory_excludes,
 )
+
+
+@pytest.mark.parametrize(
+    ("patterns", "expected"),
+    [
+        (["*.log"], []),
+        (["cache/", "*.log"], []),
+        (["thumbs/", "*.log", "cache/"], []),
+        (["cache/", "thumbs/"], ["cache/", "thumbs/"]),
+        (["*.log", "cache/", "custom/"], ["*.log", "cache/", "custom/"]),
+        (["*.log", "*.log"], ["*.log", "*.log"]),
+        ([" *.log"], [" *.log"]),
+        (["[Cc]ache"], ["[Cc]ache"]),
+        (["*.log", 1], ["*.log", 1]),
+        ("*.log", "*.log"),
+        (None, None),
+    ],
+)
+def test_clear_only_exact_legacy_suggested_sets(patterns, expected):
+    assert clear_legacy_suggested_patterns(patterns) == expected
 
 
 def test_scoped_relative_patterns():

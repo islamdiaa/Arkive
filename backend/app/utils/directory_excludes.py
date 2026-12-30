@@ -5,6 +5,21 @@ from fnmatch import fnmatchcase
 from functools import cache
 
 
+_LEGACY_SUGGESTED_SETS = (
+    ("*.log",),
+    ("*.log", "cache/"),
+    ("*.log", "cache/", "thumbs/"),
+)
+
+
+def clear_legacy_suggested_patterns(patterns):
+    """Match schema 10's exact legacy arrays, before normalization."""
+    if isinstance(patterns, list) and all(isinstance(pattern, str) for pattern in patterns):
+        if tuple(sorted(patterns)) in _LEGACY_SUGGESTED_SETS:
+            return []
+    return patterns
+
+
 def normalize_directory_patterns(patterns: list[str]) -> list[str]:
     """Accept positive relative glob patterns, never parent traversal or negation.
 

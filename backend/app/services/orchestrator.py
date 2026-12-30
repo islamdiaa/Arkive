@@ -743,7 +743,13 @@ class BackupOrchestrator:
                     watched_rules.append((row["path"], patterns))
                 # Explicit targets bypass restic's filters; do not re-add a
                 # subtree that an enabled watched directory excludes.
-                backup_paths = filter_explicit_sources(backup_paths, watched_rules)
+                selected_paths = backup_paths
+                backup_paths = filter_explicit_sources(selected_paths, watched_rules)
+                for path in dict.fromkeys(selected_paths):
+                    if path not in backup_paths:
+                        warning = f"Backup path {path!r} is excluded by a watched directory's exclusions"
+                        logger.warning("%s", warning)
+                        warnings.append(warning)
                 if str(self.config.dump_dir) not in backup_paths:
                     raise ValueError("Watched directory exclusions cover Arkive's own dump directory")
 
