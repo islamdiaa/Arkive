@@ -27,7 +27,7 @@ This repo is now the clean public repository:
 
 ## Current Repo State
 
-Branch: `main` (v0.7.7). The v0.3.0 hardening and v0.4.0 "knowing the backups
+Branch: `main` (v0.7.8). The v0.3.0 hardening and v0.4.0 "knowing the backups
 work" releases landed together in PR #52; sections 12 and 13 below describe
 them, section 17 describes v0.5.0 and what v0.6.0 added to it, and section 18
 describes v0.7.0. Use `git log` for the commit history and `CHANGELOG.md` for
@@ -809,7 +809,7 @@ If picking this repo up cold:
 
 ## Last Known Intent
 
-At the time this handoff was updated (v0.7.7):
+At the time this handoff was updated (v0.7.8):
 - v0.3.0/v0.4.0 were merged (PR #52) after two rounds of adversarial review;
   the invariants that came out of it are listed at the end of section 13
 - the long-running production install that motivated section 12 runs v0.4.0
@@ -918,7 +918,8 @@ At the time this handoff was updated (v0.7.7):
   `table_damage` has checked its ordinary tables one by one; a new message
   goes into `UNVERIFIABLE_MARKERS` only with a real database that shows it.
   Before the image's SQLite changes, run the FTS cases in
-  `tests/unit/test_sqlite_checks.py` with the old and the new version
+  `tests/unit/test_sqlite_checks.py` with the old and the new version.
+  Fixed in v0.7.8
 - earlier live-validated fixes (hostname reporting, dashboard/discovery
   consistency, scheduled collisions, Postgres companion discovery, activity
   badges, first-boot stability, directory discovery, snapshot counts) still
