@@ -4,7 +4,6 @@ import os
 from fnmatch import fnmatchcase
 from functools import cache
 
-
 _LEGACY_SUGGESTED_SETS = (
     ("*.log",),
     ("*.log", "cache/"),
