@@ -30,12 +30,10 @@ checklist's job: stale backups, failed drills and an outdated recovery kit
 already have their own dashboard signals.
 """
 
-import configparser
 import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
-from pathlib import Path
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,10 +41,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.api.status import recovery_kit_confirmed
 from app.core.activity import log_activity
 from app.core.dependencies import get_config, get_db, require_auth
-from app.core.security import decrypt_config
 from app.services.db_exclusions import excluded_identities
 from app.services.db_exclusions import identity as db_identity
-from app.services.repo_paths import existing_remote
+from app.services.offsite import cloud_remote_names, is_cloud_remote
 from app.services.restore_drill import DRILLABLE_TYPES, NOTHING_TO_DRILL
 from app.services.settings_store import get_setting, set_setting
 from app.utils.redact import redact_credentials
@@ -274,38 +271,6 @@ async def _restore_test_by_verification(db: aiosqlite.Connection) -> dict:
     return _step("restore_test", TODO, method="verification")
 
 
-# Direct hosted backends, not protocols that can point to this server
-# (S3, SFTP, WebDAV), nor wrappers such as alias, crypt or union.
-_CLOUD_REMOTE_TYPES = frozenset({"pcloud", "b2", "drive", "dropbox", "onedrive", "azureblob"})
-
-
-def _cloud_remote_names(path: Path) -> set[str]:
-    """Read only backend types; never log or return credentials."""
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        with path.open(encoding="utf-8") as stream:
-            parser.read_file(stream)
-    except (OSError, UnicodeError, configparser.Error):
-        return set()
-    if parser.defaults():
-        return set()
-    return {name for name in parser.sections() if parser[name].get("type", "").strip().lower() in _CLOUD_REMOTE_TYPES}
-
-
-def _is_cloud_remote(raw_config: str, config_dir: Path, names: set[str]) -> bool:
-    if not names:
-        return False
-    try:
-        # Do not create a keyfile just to evaluate the checklist.
-        if raw_config.startswith("enc:v1:") and not (config_dir / ".keyfile").is_file():
-            return False
-        config = decrypt_config(raw_config, str(config_dir))
-        return isinstance(config, dict) and existing_remote(config) in names
-    except Exception:
-        # An unreadable target is not evidence of an off-server copy.
-        return False
-
-
 async def _offsite_target(db: aiosqlite.Connection) -> dict:
     try:
         cursor = await db.execute("SELECT name, type, enabled, config FROM storage_targets ORDER BY created_at")
@@ -313,12 +278,12 @@ async def _offsite_target(db: aiosqlite.Connection) -> dict:
     except _DB_ERRORS:
         return _step("offsite_target", TODO)
     config = get_config()
-    cloud_names = _cloud_remote_names(config.rclone_config) if any(t[1] == "rclone" for t in targets) else set()
+    cloud_names = cloud_remote_names(config.rclone_config) if any(t[1] == "rclone" for t in targets) else set()
     offsite = [
         t
         for t in targets
         if t[1] not in ("local", "rclone")
-        or (t[1] == "rclone" and _is_cloud_remote(t[3], config.config_dir, cloud_names))
+        or (t[1] == "rclone" and is_cloud_remote(t[3], config.config_dir, cloud_names))
     ]
     enabled = [t for t in offsite if t[2]]
     if enabled:

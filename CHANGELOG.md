@@ -10,7 +10,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Added
-- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards the offsite setup checklist.
+- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning.
 
 ## [0.7.8] - 2026-12-30
 

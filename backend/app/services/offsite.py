@@ -24,6 +24,7 @@ DNS down, a config that can't be read) is not an answer: the result is
 from __future__ import annotations
 
 import asyncio
+import configparser
 import ipaddress
 import json
 import logging
@@ -42,6 +43,7 @@ import aiosqlite
 
 from app.core.security import decrypt_config
 from app.services.host_identity import _unraid_server_name
+from app.services.repo_paths import existing_remote
 from app.services.settings_store import get_setting
 from app.utils.mounts import MOUNTINFO, MountEntry, mount_for_path, read_mounts
 
@@ -422,6 +424,38 @@ def _read_config(raw: Any, config_dir: str | Path | None) -> dict:
         return {}
 
 
+# Direct hosted backends, not protocols that can point to this server
+# (S3, SFTP, WebDAV), nor wrappers such as alias, crypt or union.
+_CLOUD_REMOTE_TYPES = frozenset({"pcloud", "b2", "drive", "dropbox", "onedrive", "azureblob"})
+
+
+def cloud_remote_names(path: Path) -> set[str]:
+    """Read only backend types; never log or return credentials."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with path.open(encoding="utf-8") as stream:
+            parser.read_file(stream)
+    except (OSError, UnicodeError, configparser.Error):
+        return set()
+    if parser.defaults():
+        return set()
+    return {name for name in parser.sections() if parser[name].get("type", "").strip().lower() in _CLOUD_REMOTE_TYPES}
+
+
+def is_cloud_remote(raw_config: str, config_dir: Path, names: set[str]) -> bool:
+    if not names:
+        return False
+    try:
+        # Do not create a keyfile just to evaluate the checklist.
+        if raw_config.startswith("enc:v1:") and not (config_dir / ".keyfile").is_file():
+            return False
+        config = decrypt_config(raw_config, str(config_dir))
+        return isinstance(config, dict) and existing_remote(config) in names
+    except Exception:
+        # An unreadable target is not evidence of an off-server copy.
+        return False
+
+
 def _job_target_ids(raw: Any) -> list[str] | None:
     """A job's pinned target IDs ([] = every enabled target), None if unreadable."""
     try:
@@ -521,6 +555,11 @@ async def evaluate_offsite(
         lookups = {_normalize_name(host) for host in hosts.values() if host and parse_ip(host) is None}
         identity = await local_identity(db, docker_client, lookups)
 
+    cloud_names = (
+        cloud_remote_names(Path(config_dir) / "rclone.conf")
+        if config_dir is not None and any(targets[target_id][2] == "rclone" for target_id in considered)
+        else set()
+    )
     mounts: list[MountEntry] | None = None
     certain_offsite = 0
     for target_id in considered:
@@ -541,7 +580,9 @@ async def evaluate_offsite(
                 reason = host_locality(host, identity)
                 placed = reason is not None or host_is_placed(host, identity)
         elif target_type == "rclone":
-            placed = False  # A named remote can point to local storage, too.
+            # A direct hosted backend is offsite; wrappers and self-hostable
+            # protocols remain unknown, as do missing or unreadable configs.
+            placed = config_dir is not None and is_cloud_remote(raw_config, Path(config_dir), cloud_names)
         # Cloud providers and unknown types are not on this server.
 
         info = {"id": target_id, "name": name, "type": target_type}

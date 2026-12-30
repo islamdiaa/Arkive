@@ -815,15 +815,20 @@ class TestOffsiteNotification:
         assert notifier.send.await_count == 3
         assert await self._activity(path, "no_offsite") == 1
 
-    async def test_resolving_resets_so_a_regression_is_told_again(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("target_type", ["b2", "rclone"])
+    async def test_resolving_resets_so_a_regression_is_told_again(self, tmp_path, monkeypatch, target_type):
         path = await self._seed(tmp_path, ("usb", "local", {"path": "/mnt/disks/usb"}))
         monkeypatch.setattr(scheduler_mod, "ping_heartbeat", AsyncMock())
         notifier = self._notifier()
         sched = self._scheduler(tmp_path, notifier)
         await sched._run_freshness_check()
 
+        config = {"bucket": "b"}
+        if target_type == "rclone":
+            (tmp_path / "rclone.conf").write_text("[named-remote]\ntype = pcloud\n")
+            config = {"remote_name": "named-remote"}
         async with aiosqlite.connect(path) as conn:
-            await _add_target(conn, tmp_path, "b2t", "b2", {"bucket": "b"})
+            await _add_target(conn, tmp_path, "b2t", target_type, config)
         await sched._run_freshness_check()
         assert await self._activity(path, "offsite") == 1
         assert await self._markers(path) == set()
@@ -885,3 +890,67 @@ async def test_named_rclone_remote_is_not_assumed_offsite(db, tmp_path):
     result = await _evaluate(db, tmp_path)
     assert result["has_offsite_copy"] is False
     assert result["uncertain"] is True
+
+
+@pytest.mark.parametrize("backend", ["pcloud", "b2", "drive", "dropbox", "onedrive", "azureblob"])
+async def test_hosted_named_remote_clears_existing_offsite_warning(db, tmp_path, backend):
+    await _add_target(db, tmp_path, "usb", "local", {"path": "/mnt/disks/usb"})
+    await db.execute(
+        "INSERT INTO settings (key, value) VALUES (?, '2026-11-01T00:00:00Z')", (offsite.OFFSITE_WARNING_SINCE_KEY,)
+    )
+    await db.commit()
+    assert (await _evaluate(db, tmp_path))["warning"] is True
+    original = f"[named-remote]\ntype = {backend}\n"
+    (tmp_path / "rclone.conf").write_text(original)
+    await _add_target(db, tmp_path, "unrelated-id", "rclone", {"remote_name": "named-remote"})
+    result = await _evaluate(db, tmp_path)
+    assert result["has_offsite_copy"] is True and result["warning"] is False and result["uncertain"] is False
+    assert result["offsite_targets"] == 1
+    assert (tmp_path / "rclone.conf").read_text() == original
+
+
+@pytest.mark.parametrize("backend", ["alias", "crypt", "union", "s3", "sftp", "webdav", "local"])
+async def test_unclassified_named_remote_keeps_previous_warning(db, tmp_path, backend):
+    (tmp_path / "rclone.conf").write_text(f"[named-remote]\ntype = {backend}\n")
+    await _add_target(db, tmp_path, "usb", "local", {"path": "/mnt/disks/usb"})
+    await _add_target(db, tmp_path, "remote", "rclone", {"remote_name": "named-remote"})
+    await db.execute(
+        "INSERT INTO settings (key, value) VALUES (?, '2026-11-01T00:00:00Z')", (offsite.OFFSITE_WARNING_SINCE_KEY,)
+    )
+    await db.commit()
+    result = await _evaluate(db, tmp_path)
+    assert result["has_offsite_copy"] is False and result["warning"] is True and result["uncertain"] is True
+
+
+@pytest.mark.parametrize("enabled", [0, 1])
+async def test_unused_hosted_named_remote_is_not_an_offsite_copy(db, tmp_path, enabled):
+    (tmp_path / "rclone.conf").write_text("[named-remote]\ntype = pcloud\n")
+    await _add_target(db, tmp_path, "usb", "local", {"path": "/mnt/disks/usb"})
+    await _add_target(db, tmp_path, "remote", "rclone", {"remote_name": "named-remote"}, enabled=enabled)
+    await db.execute("UPDATE backup_jobs SET targets = '[\"usb\"]'")
+    await db.commit()
+    result = await _evaluate(db, tmp_path)
+    assert result["warning"] is True and result["has_offsite_copy"] is False and result["uncertain"] is False
+    expected = [{"id": "remote", "name": "Target remote", "type": "rclone"}] if enabled else []
+    assert result["unused_offsite_targets"] == expected
+
+
+async def test_dashboard_clears_offsite_warning_after_adding_pcloud(client):
+    data = await do_setup(client)
+    headers = auth_headers(data["api_key"])
+    config = _app(client).state.config
+    async with aiosqlite.connect(config.db_path) as conn:
+        await conn.execute("DELETE FROM storage_targets")
+        await conn.execute("UPDATE backup_jobs SET targets = '[]'")
+        await conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, '2026-11-01T00:00:00Z')",
+            (offsite.OFFSITE_WARNING_SINCE_KEY,),
+        )
+        await conn.commit()
+    await _insert_target(client, "usb", "local", {"path": "/mnt/disks/usb"})
+    before = (await client.get("/api/status", headers=headers)).json()["offsite"]
+    assert before["warning"] is True
+    config.rclone_config.write_text("[named-remote]\ntype = pcloud\n")
+    await _insert_target(client, "remote", "rclone", {"remote_name": "named-remote"})
+    after = (await client.get("/api/status", headers=headers)).json()["offsite"]
+    assert after["warning"] is False and after["has_offsite_copy"] is True and after["uncertain"] is False

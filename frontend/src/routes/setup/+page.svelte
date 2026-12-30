@@ -523,11 +523,11 @@
 						</div>
 					</div>
 
-                {:else if storageProvider === 'rclone'}
-                    <p class="text-sm text-text-secondary">Configure your remote in /config/rclone.conf before continuing.</p>
-                    <div><label for="rclone-name" class="block text-sm text-text-secondary mb-1">Remote name</label><input id="rclone-name" bind:value={rcloneName} class="input font-mono" placeholder="pcloud" /></div>
-                    <div><label for="rclone-path" class="block text-sm text-text-secondary mb-1">Remote directory (relative)</label><input id="rclone-path" bind:value={rclonePath} class="input font-mono" placeholder="backup/arkive" /></div>
-                {:else if storageProvider === 'local'}
+					{:else if storageProvider === 'rclone'}
+						<p class="text-sm text-text-secondary">Configure your remote in /config/rclone.conf before continuing.</p>
+						<div><label for="rclone-name" class="block text-sm text-text-secondary mb-1">Remote name</label><input id="rclone-name" bind:value={rcloneName} class="input font-mono" placeholder="pcloud" /></div>
+						<div><label for="rclone-path" class="block text-sm text-text-secondary mb-1">Remote directory (relative)</label><input id="rclone-path" bind:value={rclonePath} class="input font-mono" placeholder="backup/arkive" /></div>
+					{:else if storageProvider === 'local'}
 					<div class="space-y-3 border-t border-border pt-4">
 						<div>
 							<label for="local-path" class="block text-sm text-text-secondary mb-1">Local Path</label>
