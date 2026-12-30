@@ -203,8 +203,9 @@ for name, queries in {
     "app.db": {"integrity": "PRAGMA integrity_check", "items": "SELECT count(*), sum(length(payload)) FROM items",
                "ticks": "SELECT count(*) > 0 FROM ticks"},
     "other.sqlite3": {"integrity": "PRAGMA integrity_check", "theme": "SELECT v FROM settings WHERE k = 'theme'"},
+    "search.db": {"books": "SELECT count(*), max(title) FROM books"},
 }.items():
-    path = sys.argv[1] if name == "app.db" else sys.argv[2]
+    path = f"{sys.argv[1]}/{name}"
     try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         out[name] = {k: [list(r) for r in conn.execute(q).fetchall()] for k, q in queries.items()}
@@ -704,11 +705,8 @@ class Harness:
             out[f"{user}@{host}"] = self.mysql_query(key, sql, password)
         return out
 
-    def sqlite_fingerprint(self, container_path_app: str, container_path_other: str, mount: str) -> dict:
-        result = self.dind(
-            "run", "--rm", "-v", mount, SQLITE_APP_IMAGE, "python", "-c", SQLITE_CHECK,
-            container_path_app, container_path_other,
-        )  # fmt: skip
+    def sqlite_fingerprint(self, folder: str, mount: str) -> dict:
+        result = self.dind("run", "--rm", "-v", mount, SQLITE_APP_IMAGE, "python", "-c", SQLITE_CHECK, folder)
         return json.loads(result.stdout)
 
     # ---- the round trip ----
@@ -736,7 +734,7 @@ class Harness:
         expected = [(self.name(k), db) for k in PG_IMAGES for db in ("appdb", "shopdb", "Mixed Case DB", "latin1db")]
         expected += [(self.name(k), db) for k in MYSQL_IMAGES for db in ("appdb", "photos")]
         expected += [(self.name(NODB_KEY), "mysql"), (self.name(NODB_KEY), "wiki")]
-        expected += [(self.name("sqliteapp"), "app.db"), (self.name("sqliteapp"), "other.sqlite3")]
+        expected += [(self.name("sqliteapp"), db) for db in ("app.db", "other.sqlite3", "search.db")]
         self.expected_databases = expected
         for key in expected:
             entry = dumped.get(key)
@@ -953,8 +951,8 @@ class Harness:
         scratch = self.name("sqlite-restored")
         scratch_dir = f"{APPDATA}/sqlite-restored"
         files = {e["db_name"]: e["file"] for e in entries if e.get("db_type") == "sqlite"}
-        if "app.db" not in files or "other.sqlite3" not in files:
-            r.check(False, "sqlite: both databases in the backup", str(sorted(files)))
+        if not files.keys() >= {"app.db", "other.sqlite3", "search.db"}:
+            r.check(False, "sqlite: all three databases in the backup", str(sorted(files)))
             return
         self.dind("rm", "-f", scratch, check=False)
         stale = (
@@ -967,7 +965,8 @@ class Harness:
         self.dind("run", "--rm", "-v", f"{scratch_dir}:/d", SQLITE_APP_IMAGE, "python", "-c", stale)
         self.dind("run", "-d", "--name", scratch, "-v", f"{scratch_dir}:/d", SQLITE_APP_IMAGE, "sleep", "infinity")
         steps = [s for s in plan if s["container"] == container and s["db_type"] == "sqlite"]
-        r.check({s["db_name"] for s in steps} >= {"app.db", "other.sqlite3"}, "sqlite: restore plan covers both")
+        planned = {s["db_name"] for s in steps}
+        r.check(planned >= {"app.db", "other.sqlite3", "search.db"}, "sqlite: restore plan covers all three")
         for step in steps:
             loaded = self.run_plan_step(step, {container: scratch, SQLITE_APP_DATA: scratch_dir}, dumps_dir)
             r.check(
@@ -975,12 +974,14 @@ class Harness:
                 f"sqlite: restore plan step for {step['db_name']} runs without errors",
                 loaded.stderr.strip()[-300:],
             )
-        restored = self.sqlite_fingerprint("/d/app.db", "/d/other.sqlite3", f"{scratch_dir}:/d")
+        restored = self.sqlite_fingerprint("/d", f"{scratch_dir}:/d")
         app, other = restored.get("app.db", {}), restored.get("other.sqlite3", {})
         r.check(app.get("integrity") == [["ok"]], "sqlite: app.db integrity", str(app))
         r.check(app.get("items") == [[2000, 2000 * 1024]], "sqlite: WAL-only rows restored", str(app))
         r.check(app.get("ticks") == [[1]], "sqlite: rows written while running restored", str(app.get("ticks")))
         r.check(other.get("theme") == [["dark"]], "sqlite: rollback-journal database restored", str(other))
+        search = restored.get("search.db", {})
+        r.check(search.get("books") == [[50, "book 9"]], "sqlite: database with an app's own tokenizer", str(search))
 
     def verify_missing_accounts_step(self, plan: list[dict]) -> None:
         """The accounts step from a restore that has no accounts dump (Arkive

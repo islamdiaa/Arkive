@@ -9,6 +9,10 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- Plex's library database is backed up again. Since 0.7.7 the dump failed with `unknown tokenizer: collating` and the run ended **partial**, because the newer SQLite in the image also checks full-text tables and does not have Plex's tokenizer. The same happened to other databases with a full-text table that Arkive's SQLite cannot open, and to healthy ones with a contentless FTS4 table or a full-text index that is out of step with its table. Such a copy is kept again.
+- When Arkive's SQLite cannot check a whole database, it now checks the tables one by one. A damaged table fails the dump. Before, a damaged copy could be kept with its integrity shown as skipped.
+
 ## [0.7.7] - 2026-12-28
 
 Arkive 0.7.7 fixes two cases in which a run ended in success although the backup had the wrong copy of a SQLite database or left some databases out. The image is now based on Debian 13.
