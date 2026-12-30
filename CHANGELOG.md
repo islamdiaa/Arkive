@@ -9,6 +9,14 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-30
+
+Arkive 0.7.8 backs up Plex's library database again. 0.7.7 left it out of every backup.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.6 and 0.7.7.
+- If you have Plex and ran 0.7.7, start a backup after the upgrade. The runs on 0.7.7 ended **partial** and have no new copy of the library database. The last copy from before 0.7.7 was kept.
+- A dump can now fail because of a damaged table that earlier versions could not see. The run then names the database and what SQLite reports.
+
 ### Fixed
 - Plex's library database is backed up again. Since 0.7.7 the dump failed with `unknown tokenizer: collating` and the run ended **partial**, because the newer SQLite in the image also checks full-text tables and does not have Plex's tokenizer. The same happened to other databases with a full-text table that Arkive's SQLite cannot open, and to healthy ones with a contentless FTS4 table or a full-text index that is out of step with its table. Such a copy is kept again.
 - When Arkive's SQLite cannot check a whole database, it now checks the tables one by one. A damaged table fails the dump. Before, a damaged copy could be kept with its integrity shown as skipped.
@@ -403,7 +411,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.8...HEAD
+[0.7.8]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...v0.7.5
