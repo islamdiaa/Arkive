@@ -197,6 +197,7 @@ def test_storage_page_has_a_section_per_supported_provider():
         "wasabi": "Wasabi",
         "dropbox": "Dropbox",
         "gdrive": "Google Drive",
+        "rclone": "Existing rclone remote",
     }
     # A provider added to (or removed from) the code needs its section here.
     assert set(sections) == set(VALID_TYPES)

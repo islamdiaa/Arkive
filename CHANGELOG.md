@@ -12,6 +12,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 ### Added
 - Honor `DOCKER_HOST` during startup and Docker client initialization, allowing socket proxies and alternative Unix sockets without the default socket mount.
 - Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
+- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning.
 
 ## [0.7.8] - 2026-12-30
 

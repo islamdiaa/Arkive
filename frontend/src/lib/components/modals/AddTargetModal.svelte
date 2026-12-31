@@ -19,7 +19,7 @@
   let errors: Record<string, string> = {};
 
   let name = '';
-  let type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi' = 'b2';
+  let type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi' | 'rclone' = 'b2';
   let keyId = '';
   let appKey = '';
   let bucket = '';
@@ -33,6 +33,7 @@
   let username = '';
   let password = '';
   let remotePath = '';
+  let remoteName = '';
 
   let region = '';
 
@@ -40,6 +41,7 @@
     { value: 'b2', label: 'Backblaze B2' },
     { value: 's3', label: 'S3-Compatible' },
     { value: 'wasabi', label: 'Wasabi' },
+    { value: 'rclone', label: 'Existing rclone remote' },
     { value: 'dropbox', label: 'Dropbox' },
     { value: 'gdrive', label: 'Google Drive' },
     { value: 'sftp', label: 'SFTP' },
@@ -51,7 +53,7 @@
       name, type,
       key_id: keyId, app_key: appKey, bucket, token, endpoint,
       access_key: accessKey, secret_key: secretKey, path,
-      host, port, username, password, remote_path: remotePath,
+      host, port, username, password, remote_name: remoteName, remote_path: remotePath,
     };
     const result = targetSchema.safeParse(payload);
     if (!result.success) {
@@ -65,6 +67,7 @@
     if (type === 'wasabi') Object.assign(data, { access_key: accessKey, secret_key: secretKey, bucket, region });
     if (type === 'dropbox' || type === 'gdrive') Object.assign(data, { token });
     if (type === 'sftp') Object.assign(data, { host, port, username, password, remote_path: remotePath });
+    if (type === 'rclone') Object.assign(data, { remote_name: remoteName, remote_path: remotePath });
     if (type === 'local') Object.assign(data, { path });
     dispatch('submit', data);
   }
@@ -131,6 +134,10 @@
         <div><label for="sftp-username" class="text-sm font-medium text-text block mb-1">Username</label><input id="sftp-username" bind:value={username} class="w-full bg-page border border-border rounded-md px-3 py-2 text-sm text-text font-mono" /></div>
         <div><label for="sftp-password" class="text-sm font-medium text-text block mb-1">Password</label><input id="sftp-password" bind:value={password} type="password" class="w-full bg-page border border-border rounded-md px-3 py-2 text-sm text-text font-mono" /></div>
         <div><label for="sftp-remote-path" class="text-sm font-medium text-text block mb-1">Remote Path</label><input id="sftp-remote-path" bind:value={remotePath} class="w-full bg-page border border-border rounded-md px-3 py-2 text-sm text-text font-mono" placeholder="/backups/arkive" /></div>
+      {:else if type === 'rclone'}
+        <p class="text-sm text-text-secondary">Configure the named remote in /config/rclone.conf first.</p>
+        <div><label for="rclone-name">Remote name</label><input id="rclone-name" bind:value={remoteName} class="input" placeholder="pcloud" /></div>
+        <div><label for="rclone-path">Remote directory (relative)</label><input id="rclone-path" bind:value={remotePath} class="input" placeholder="backup/arkive" /></div>
       {:else if type === 'local'}
         <div><label for="local-path" class="text-sm font-medium text-text block mb-1">Local Path</label><input id="local-path" bind:value={path} class="w-full bg-page border border-border rounded-md px-3 py-2 text-sm text-text font-mono" placeholder="/mnt/user/backups" /></div>
       {/if}
