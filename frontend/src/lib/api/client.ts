@@ -122,10 +122,10 @@ const realApi = {
 	listContainers: () => request<any>('/discover/containers'),
 	listDatabases: () => request<any>('/databases'),
 	getDatabaseHealth: () => request<DatabaseHealthResponse>('/databases/health'),
-	acceptDatabaseSize: (key: string) =>
+	acceptDatabaseSize: (key: string, run_id: string | null) =>
 		request<{ key: string; accepted_from: string }>('/databases/health/accept-size', {
 			method: 'POST',
-			body: JSON.stringify({ key }),
+			body: JSON.stringify({ key, run_id }),
 		}),
 	dumpDatabase: (container: string, dbName: string) =>
 		request<any>(`/databases/${container}/${dbName}/dump`, { method: 'POST' }),

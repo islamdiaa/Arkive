@@ -239,7 +239,7 @@ test.describe('Databases Page', () => {
       },
       restorable_as_of: '2026-11-05T02:00:00Z',
     };
-    const accepted: string[] = [];
+    const accepted: { key: string; run_id: string }[] = [];
     await page.route('**/api/databases', (route, request) => {
       if (request.method() !== 'GET') return route.continue();
       const items = mockDatabases.map((db) => (db.db_name === 'nextcloud' ? { ...db, key: nextcloud.key } : db));
@@ -264,7 +264,7 @@ test.describe('Databases Page', () => {
       })
     );
     await page.route(/\/api\/databases\/health\/accept-size$/, async (route, request) => {
-      accepted.push(request.postDataJSON().key);
+      accepted.push(request.postDataJSON());
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -286,7 +286,7 @@ test.describe('Databases Page', () => {
     await health.getByRole('button', { name: 'Accept new size' }).click();
 
     await expect(health.getByTestId('db-health-status')).toHaveText('Healthy');
-    expect(accepted).toEqual([nextcloud.key]);
+    expect(accepted).toEqual([{ key: nextcloud.key, run_id: nextcloud.last_success_run_id }]);
     // The database without health data still renders as before.
     await expect(page.locator('.card').filter({ hasText: 'appdb' }).getByTestId('db-health')).toHaveCount(0);
   });

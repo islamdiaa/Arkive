@@ -3,7 +3,7 @@
 import logging
 import re
 import shutil
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.services.db_dumper import DUMP_MANIFEST_NAME, DumpResult, read_dump_manifest
@@ -45,7 +45,7 @@ class DatabaseExport:
 
     def publish(self, results: list[DumpResult], exclusions: set[str], loss_cutoff: datetime) -> str | None:
         """Return a coverage warning without publishing if a database disappeared."""
-        entries = read_dump_manifest(self.staging)["dumps"]
+        entries = read_dump_manifest(self.staging, strict=True)["dumps"]
         sizes = {Path(r.dump_path).name: r.dump_size_bytes for r in results if r.status == "success"}
         if not sizes or len(entries) != len(sizes) or {e["file"]: e["size_bytes"] for e in entries} != sizes:
             raise ValueError("Export manifest missing or incomplete")
@@ -61,12 +61,12 @@ class DatabaseExport:
                 continue
             if not (folder / DUMP_MANIFEST_NAME).is_file():
                 return "Cannot verify previous export manifest"
-            manifest = read_dump_manifest(folder)
+            manifest = read_dump_manifest(folder, strict=True)
             try:
                 published_at = datetime.fromisoformat(manifest["generated_at"])
             except (KeyError, TypeError, ValueError):
                 return "Cannot verify previous export manifest"
-            if published_at.tzinfo is None or not manifest["dumps"]:
+            if published_at.tzinfo is None or published_at > datetime.now(UTC) or not manifest["dumps"]:
                 return "Cannot verify previous export manifest"
             previous.append((published_at, folder, manifest["dumps"]))
 

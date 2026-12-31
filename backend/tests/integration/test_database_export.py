@@ -14,7 +14,7 @@ from app.api.setup_checklist import _first_backup
 from app.core.config import ArkiveConfig
 from app.core.database import init_db, run_migrations
 from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
-from app.services.database_health import database_health
+from app.services.database_health import HISTORY_RECORDS, database_health
 from app.services.db_dumper import DUMP_MANIFEST_NAME, DBDumper, read_dump_manifest
 from app.services.db_exclusions import set_excluded
 from app.services.freshness import evaluate_freshness
@@ -203,6 +203,44 @@ async def test_missing_database_expires_from_last_publication(pipeline, tmp_path
     assert [d["db_type"] for d in read_dump_manifest(ready / result["run_id"])["dumps"]] == ["sqlite"]
 
 
+async def test_partial_retries_cannot_displace_the_published_size_baseline(pipeline, tmp_path):
+    with sqlite3.connect(tmp_path / "app.db", isolation_level=None) as source:
+        source.execute("CREATE TABLE padding AS SELECT zeroblob(6100000) AS data")
+        for _ in range(4):
+            assert (await pipeline.run_backup("exp"))["status"] == "success"
+        pg = pipeline.discovery.scan.return_value.pop()
+        for _ in range(HISTORY_RECORDS):
+            assert (await pipeline.run_backup("exp"))["status"] == "partial"
+        source.execute("DROP TABLE padding")
+        source.execute("VACUUM")
+    pipeline.discovery.scan.return_value.append(pg)
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+
+
+async def test_invalid_previous_entry_cannot_hide_missing_database(pipeline, tmp_path):
+    ready = tmp_path / "exports/exp/ready"
+    published = ready / (await pipeline.run_backup("exp"))["run_id"]
+    manifest = read_dump_manifest(published)
+    for entry in manifest["dumps"]:
+        if entry["db_type"] == "postgres":
+            del entry["file"]
+    (published / DUMP_MANIFEST_NAME).write_text(json.dumps(manifest))
+    pipeline.discovery.scan.return_value.pop()
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+    assert list(ready.iterdir()) == [published]
+
+
+async def test_future_manifest_blocks_publication_and_pruning(pipeline, tmp_path):
+    ready = tmp_path / "exports/exp/ready"
+    first = ready / (await pipeline.run_backup("exp"))["run_id"]
+    second = ready / (await pipeline.run_backup("exp"))["run_id"]
+    manifest = read_dump_manifest(first)
+    manifest["generated_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    (first / DUMP_MANIFEST_NAME).write_text(json.dumps(manifest))
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+    assert set(ready.iterdir()) == {first, second}
+
+
 async def test_touching_an_older_set_cannot_expire_a_recent_database(pipeline, tmp_path):
     ready = tmp_path / "exports/exp/ready"
     first = ready / (await pipeline.run_backup("exp"))["run_id"]
@@ -259,6 +297,7 @@ async def test_export_only_shrink_can_be_accepted(pipeline, tmp_path):
 
         item = await health()
         assert item["shrunk"] and item["trend"][-1]["shrunk"]
+        assert item["size_change_percent"] is None
         assert item["size_bytes"] == (tmp_path / "app.db").stat().st_size
         assert item["restorable_as_of"] is None
         response = await client.post("/api/databases/health/accept-size", json={"key": item["key"]}, headers=headers)

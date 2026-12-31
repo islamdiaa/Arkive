@@ -77,7 +77,7 @@
 	async function acceptSize(health: DatabaseHealth) {
 		acceptingKey = health.key;
 		try {
-			await api.acceptDatabaseSize(health.key);
+			await api.acceptDatabaseSize(health.key, health.last_success_run_id);
 			addToast({
 				type: 'success',
 				message: `${health.db_name}: ${formatBytes(health.size_bytes ?? 0)} is now its normal size`,
@@ -85,6 +85,7 @@
 			await loadHealth();
 		} catch (e: any) {
 			addToast({ type: 'error', message: e?.message || 'Could not accept the new size' });
+			if (e?.status === 409) await loadHealth();
 		}
 		acceptingKey = '';
 	}

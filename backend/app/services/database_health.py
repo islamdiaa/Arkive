@@ -326,6 +326,12 @@ _HISTORY_GROUPS = (
 # The newest HISTORY_RECORDS of each kind, and the newest dump a snapshot holds.
 _HISTORY_SLICES = (
     ("jrd.status = 'success' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
+    # Partial runs keep no file path. Keep published sizes available even
+    # after a long series of retries with no known compression format.
+    (
+        ":export AND jrd.status = 'success' AND jrd.shrink_flagged IS NULL AND jrd.host_path IS NOT NULL",
+        HISTORY_RECORDS,
+    ),
     ("jrd.status = 'success' AND jrd.shrink_flagged = 1", HISTORY_RECORDS),
     ("jrd.status = 'failed' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
     ("jrd.status = 'skipped' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
@@ -745,7 +751,7 @@ def _health(known: _Known, policy: ShrinkPolicy, baselines: dict[str, str | int]
         "size_bytes": last_success.size_bytes if last_success else None,
         "integrity_check": last_success.integrity_check if last_success else None,
         "baseline_bytes": baseline,
-        "size_change_percent": _change_percent(successes),
+        "size_change_percent": None if withheld else _change_percent(successes),
         "shrunk": shrunk,
         "shrink_percent": shrink.drop_percent if shrink else None,
         "trend": trend,
@@ -809,7 +815,11 @@ async def database_health(db: aiosqlite.Connection) -> dict:
     }
 
 
-async def accept_current_size(db: aiosqlite.Connection, key: str) -> dict | None:
+class StaleDumpError(Exception):
+    """The displayed dump is no longer the one awaiting acceptance."""
+
+
+async def accept_current_size(db: aiosqlite.Connection, key: str, run_id: str | None = None) -> dict | None:
     """Make a database's newest successful dump the start of its size baseline.
 
     Returns the database (container_name, db_type, db_name, host_path) and
@@ -831,6 +841,8 @@ async def accept_current_size(db: aiosqlite.Connection, key: str) -> dict | None
     latest = next((r for r in (exports if export else records) if r.status == "success"), None)
     if latest is None:
         return None
+    if run_id is not None and run_id != latest.run_id:
+        raise StaleDumpError
     if export:
         baselines[export_key] = latest.row_id
     else:
