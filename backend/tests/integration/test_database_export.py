@@ -138,6 +138,39 @@ async def test_failed_export_keeps_last_two(pipeline, tmp_path):
     assert {p.name for p in ready.iterdir()} == {r["run_id"] for r in runs[-2:]}
 
 
+async def test_export_only_shrink_can_be_accepted(pipeline, tmp_path):
+    async with build_test_client(tmp_path) as client:
+        headers = auth_headers((await do_setup(client))["api_key"])
+        with sqlite3.connect(tmp_path / "app.db", isolation_level=None) as source:
+            source.execute("CREATE TABLE padding AS SELECT zeroblob(6100000) AS data")
+            for _ in range(4):
+                assert (await pipeline.run_backup("exp"))["status"] == "success"
+            ready = tmp_path / "exports/exp/ready"
+            published = set(ready.iterdir())
+            source.execute("DROP TABLE padding")
+            source.execute("VACUUM")
+
+        for _ in range(3):
+            assert (await pipeline.run_backup("exp"))["status"] == "partial"
+            assert set(ready.iterdir()) == published
+
+        async def health():
+            response = await client.get("/api/databases/health", headers=headers)
+            return next(item for item in response.json()["items"] if item["db_type"] == "sqlite")
+
+        item = await health()
+        assert item["shrunk"] and item["trend"][-1]["shrunk"]
+        assert item["size_bytes"] == (tmp_path / "app.db").stat().st_size
+        assert item["restorable_as_of"] is None
+        response = await client.post("/api/databases/health/accept-size", json={"key": item["key"]}, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["accepted_from"] == item["last_success_at"]
+        assert not (await health())["shrunk"]
+        assert (await pipeline.run_backup("exp"))["status"] == "success"
+        assert (await health())["status"] == "ok"
+        assert len(list(ready.iterdir())) == 2
+
+
 async def test_later_upload_does_not_make_export_restorable(pipeline):
     assert (await pipeline.run_backup("exp"))["status"] == "success"
     async with aiosqlite.connect(pipeline.config.db_path) as db:
@@ -150,6 +183,7 @@ async def test_later_upload_does_not_make_export_restorable(pipeline):
         """)
         health = await database_health(db)
         assert len(health["items"]) == 2
+        assert all(item["status"] == "ok" and item["size_bytes"] for item in health["items"])
         assert all(item["restorable_as_of"] is None for item in health["items"])
 
 

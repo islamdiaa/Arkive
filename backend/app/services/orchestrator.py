@@ -600,7 +600,7 @@ class BackupOrchestrator:
                     dump_results.extend(await dumper.dump_all(to_dump))
                 # Compared with earlier runs before this run's records exist;
                 # flagged dumps are recorded so they never become a baseline.
-                size_check = await self._check_dump_sizes(run_id, dump_results)
+                size_check = await self._check_dump_sizes(run_id, dump_results, export=export is not None)
 
                 # Record dump results
                 async with aiosqlite.connect(self.config.db_path) as db:
@@ -1190,7 +1190,7 @@ class BackupOrchestrator:
         except OSError:
             return False
 
-    async def _check_dump_sizes(self, run_id: str, dump_results: list[DumpResult]) -> SizeCheckResult:
+    async def _check_dump_sizes(self, run_id: str, dump_results: list[DumpResult], *, export: bool) -> SizeCheckResult:
         """Flag dumps that shrank sharply versus their recent history (see
         services/database_health.py for the threshold and why).
 
@@ -1200,7 +1200,7 @@ class BackupOrchestrator:
         """
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
-                return await check_dump_sizes(db, run_id, dump_results)
+                return await check_dump_sizes(db, run_id, dump_results, export=export)
         except Exception as e:
             logger.warning("Dump size check failed: %s", e)
             return SizeCheckResult(warnings=[f"could not compare dump sizes with earlier runs: {e}"])

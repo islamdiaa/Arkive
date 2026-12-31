@@ -255,8 +255,8 @@
 								<dd class="text-text text-right" data-testid="db-health-size">
 									{#if health.size_bytes != null}
 										{formatBytes(health.size_bytes)}
-										{#if health.shrunk}
-											<span class="text-warning">({formatSizeChange(-(health.shrink_percent ?? 0))} vs usual)</span>
+										{#if health.shrunk && health.shrink_percent != null}
+											<span class="text-warning">({formatSizeChange(-health.shrink_percent)} vs usual)</span>
 										{:else if formatSizeChange(health.size_change_percent)}
 											<span class="text-text-muted">({formatSizeChange(health.size_change_percent)})</span>
 										{/if}

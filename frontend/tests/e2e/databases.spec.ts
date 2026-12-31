@@ -183,6 +183,22 @@ test.describe('Databases Page', () => {
     await expect(dbEntry.first()).toBeVisible();
   });
 
+  test('unpublished export shrink shows a warning without inventing a percentage', async ({ page }) => {
+    const key = 'export-db';
+    await page.route('**/api/databases', (route) =>
+      route.fulfill({ json: { items: [{ ...mockDatabases[0], key }] } })
+    );
+    await page.route('**/api/databases/health', (route) =>
+      route.fulfill({ json: { items: [{
+        key, status: 'warning', size_bytes: 8192, shrunk: true, shrink_percent: null,
+        issues: ['Database export withheld'], notes: [], trend: [], restorable_as_of: null,
+      }] } })
+    );
+    await page.goto('/databases');
+    await expect(page.getByRole('button', { name: 'Accept new size' })).toBeVisible();
+    await expect(page.getByTestId('db-health-size')).not.toContainText('vs usual');
+  });
+
   test('per-database health is shown and a shrunk size can be accepted', async ({ page }) => {
     const MIB = 1024 * 1024;
     const point = (day: number, mb: number, shrunk = false) => ({
