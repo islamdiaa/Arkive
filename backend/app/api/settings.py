@@ -852,16 +852,17 @@ async def import_config(
         try:
             directory["exclude_patterns"] = normalize_directory_patterns(raw_patterns)
         except (ValueError, TypeError) as exc:
-            # Keep invalid legacy lists intact; the backup run warns and ignores
-            # the entire list, rather than silently applying only part of it.
-            warnings.append(f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}; preserved")
-            directory["exclude_patterns"] = raw_patterns
-        # YAML can contain values that are not representable in JSON. Fail
-        # before mutating settings, rather than during directory insertion.
-        try:
-            json.dumps(directory["exclude_patterns"])
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(422, "Watched directory exclusions must be JSON serializable") from exc
+            problem = f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}"
+            if isinstance(raw_patterns, list) and all(isinstance(pattern, str) for pattern in raw_patterns):
+                # Keep invalid legacy lists intact; the backup run warns and ignores
+                # the entire list, rather than silently applying only part of it.
+                warnings.append(f"{problem}; preserved")
+                directory["exclude_patterns"] = raw_patterns
+            else:
+                # The API and the UI only handle lists of strings, so there is
+                # nothing the user could fix there. Import without exclusions.
+                warnings.append(f"{problem}; imported without exclusions")
+                directory["exclude_patterns"] = []
 
     # --- Settings ---
     for setting in _section("settings"):

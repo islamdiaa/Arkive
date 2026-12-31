@@ -4,6 +4,7 @@ API integration tests for settings endpoints.
 Tests: get, bulk update, single key update, forbidden key, reset, export, import, cron preview.
 """
 
+import datetime
 import json
 
 import pytest
@@ -326,3 +327,31 @@ async def test_import_legacy_suggested_sets_only(client, tmp_path, version):
     assert {d["path"]: d["exclude_patterns"] for d in after.json()["directories"]} == {
         path: d["exclude_patterns"] for path, d in by_path.items()
     }
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        None,
+        5,
+        "cache/",
+        {"cache/": True},
+        ["cache/", None],
+        ["cache/", 5],
+        [datetime.date(2026, 12, 31)],
+    ],
+)
+async def test_import_replaces_exclusions_that_are_not_a_list_of_strings(client, tmp_path, patterns):
+    headers = auth_headers(await setup_auth(client))
+    directory = {"path": str(tmp_path), "label": "Imported", "exclude_patterns": patterns}
+    response = await client.post(
+        "/api/settings/import",
+        content=yaml.safe_dump({"arkive_config": {"version": 2, "watched_directories": [directory]}}),
+        headers={**headers, "Content-Type": "application/x-yaml"},
+    )
+    assert response.status_code == 200
+    assert response.json()["restored"]["watched_directories"] == 1
+    assert [w for w in response.json()["warnings"] if str(tmp_path) in w and "imported without exclusions" in w]
+    listed = await client.get("/api/directories", headers=headers)
+    saved = next(d for d in listed.json()["directories"] if d["path"] == str(tmp_path))
+    assert saved["exclude_patterns"] == []
