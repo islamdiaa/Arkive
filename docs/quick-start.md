@@ -59,6 +59,80 @@ The dashboard opens with a **Finish protecting this server** checklist. Work thr
 
 One more thing the checklist doesn't track: **set a heartbeat URL** (Settings → Monitoring) so an outside monitor alerts you when Arkive itself stops. See [Overdue backups and heartbeat](monitoring.md).
 
+## Exclude files from watched directories
+
+Open **Settings → Directories** to add or edit exclude patterns (one per line).
+These filters apply to future file backups and are scoped to the watched path
+as seen inside the Arkive container. They do not change existing snapshots.
+
+For a watched path `/data/app-a`:
+
+| Pattern | Effect |
+|---------|--------|
+| `*.log` | Files or directories with names ending in `.log`, at any depth |
+| `cache/` | Entries named `cache` at any depth, including their contents |
+| `./data/` | The `data` entry directly below `/data/app-a`, including its contents |
+| `db/tmp` | The `db/tmp` entry relative to `/data/app-a` |
+| `logs/**/old?.txt` | Matching names below `logs`, including directly inside it |
+
+A bare name or wildcard matches at any depth. A leading `./` or a path with
+multiple components anchors it to the watched root. A trailing slash does not
+restrict a match to directories (restic matches names regardless of type).
+Use `*` and `?` within a path component; `**` must be a whole component. Absolute paths, `..` components,
+negation, bracket classes and backslash escapes are not accepted in these
+scoped filters. If an existing saved list contains an invalid pattern, Arkive
+ignores the entire list for that directory, backs it up without those filters,
+and reports a warning (a successful upload is marked **partial**). The saved
+list is left unchanged so you can edit it. New or edited lists must be valid.
+Other directories' filters, job-level filters and internal storage exclusions
+still apply.
+
+On upgrade, Arkive clears saved lists matching exactly the old automatic
+suggestions (`*.log`, `*.log` with `cache/`, or `*.log` with `cache/` and
+`thumbs/`), regardless of order. These lists used to be stored without being
+applied. Other saved lists are kept. Review them before your next backup:
+they now actually exclude files. `*.log` is no longer suggested automatically
+because it can match database write-ahead logs (for example LevelDB and RocksDB).
+Only use it explicitly when you know those files are safe to omit.
+
+Job-level filters retain their existing global restic syntax. Directory filters
+are appended after job filters, followed by Arkive's internal storage exclusions.
+An exclusion still applies when another enabled source includes the same path or
+a parent/child of it: explicitly named sources that match a directory filter
+are removed from the restic source list, because restic otherwise bypasses
+filters on those targets. It does not apply to a disabled watched-directory entry,
+or to another bind mount exposing the same files at a different path. Configure
+all such aliases separately. Directory filters do not disable database discovery,
+logical database dumps or other independent backup steps; use their own settings.
+Avoid watching Arkive's own configuration directory or its ancestors with
+filters that could exclude files under the dump directory. If a watched-directory
+filter would exclude the entire dump directory, Arkive ignores that directory's
+exclusion list and reports a warning instead of preventing the backup.
+After changing filters, inspect the next snapshot and verify a restore.
+
 ## Other Docker hosts
 
 Arkive is built for Unraid but runs on any Docker host. The [README](https://github.com/islamdiaa/Arkive#quick-start) has a Docker Compose file and a `docker run` command with the same mappings. On a host without an Unraid flash drive, Arkive skips the flash backup instead of failing it.
+
+### Docker mount inventory
+
+Under **Settings → Directories → Scan Docker mounts**, inspect the bind mounts
+and volumes attached to running and stopped containers. Shared sources list
+all consumers. This is a read-only scan, not a backup policy: watched directories
+and jobs are unchanged. Unattached volumes are not included.
+
+Arkive identifies its own container using Linux mountinfo and translates host
+sources through its Docker mounts. Paths without a verified mapping, or paths
+hidden by another mount, are reported as unavailable. Mount application data
+read-only into Arkive to make it accessible; no additional mounts are created
+by discovery. An accessible result checks only the root, not every descendant,
+application consistency or actual snapshot coverage. On Unraid, the same
+pool-to-user-share path rewriting as database discovery is used when no direct
+host mount matches.
+The rewritten source must still map through an actual Arkive mount; an existing
+path alone is not enough. The host source shown remains the original Docker path.
+
+Mounts used only by Arkive, system paths, sockets, tmpfs, Arkive config/cache,
+conventional `/backups`, local repositories and directories bearing
+`.arkive-exclude` are excluded from candidate status. Review all mounts before selecting data to back up. The inventory never
+enables backup itself.

@@ -15,9 +15,11 @@ while the daemon is actually down.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("arkive.docker_client")
@@ -30,6 +32,15 @@ RECONNECT_BACKOFF_SECONDS = 10.0
 
 class DockerUnavailableError(RuntimeError):
     """Raised when the Docker daemon cannot be reached."""
+
+
+def docker_endpoint_configured() -> bool:
+    """Detect Docker configuration without connecting to the daemon.
+
+    docker.from_env() handles the transport and connection itself, including
+    TCP proxies and alternative Unix sockets configured through DOCKER_HOST.
+    """
+    return bool(os.environ.get("DOCKER_HOST") or Path("/var/run/docker.sock").exists())
 
 
 def _default_factory(timeout: int) -> Any:

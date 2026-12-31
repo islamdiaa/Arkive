@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from app.api.setup_checklist import DISMISSED_SETTING, STEP_IDS
+from app.core.security import encrypt_config
 from tests.conftest import auth_headers, do_setup
 
 pytestmark = pytest.mark.asyncio
@@ -503,6 +504,64 @@ async def test_offsite_target_requires_an_enabled_non_local_target(client, heade
     step = _steps(await _checklist(client, headers))["offsite_target"]
     assert step["state"] == "done"
     assert step["detail"] == "B2 Offsite"
+
+
+@pytest.mark.parametrize("backend", ["pcloud", "b2", "drive", "dropbox", "onedrive", "azureblob"])
+async def test_known_cloud_rclone_remote_completes_offsite_step(client, headers, backend):
+    config = client._transport.app.state.config
+    original = f"[named-remote]\ntype = {backend}\ntoken = fake%token\n"
+    config.rclone_config.write_text(original)
+    await _add_target(client, "unrelated-id", "Cloud remote", "rclone", enabled=0)
+    encrypted = encrypt_config({"remote_name": "named-remote", "remote_path": "backup"}, str(config.config_dir))
+    await _exec(client, "UPDATE storage_targets SET config = ? WHERE id = 'unrelated-id'", (encrypted,))
+    step = _steps(await _checklist(client, headers))["offsite_target"]
+    assert step["state"] == "todo"
+    assert step["detail"] == "Disabled: Cloud remote"
+    await _exec(client, "UPDATE storage_targets SET enabled = 1 WHERE id = 'unrelated-id'")
+    step = _steps(await _checklist(client, headers))["offsite_target"]
+    assert step["state"] == "done"
+    assert step["detail"] == "Cloud remote"
+    assert config.rclone_config.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "[other]\ntype = pcloud\n",
+        "[named-remote]\ntype = local\n",
+        "[named-remote]\ntype = alias\nremote = /backups\n",
+        "[named-remote]\ntype = crypt\n",
+        "[named-remote]\ntype = s3\n",
+        "[named-remote]\ntype = sftp\n",
+        "[named-remote]\ntype = webdav\n",
+        "[named-remote]\ntype = unknown\n",
+        "[named-remote]\n",
+        "malformed config\n",
+        "[DEFAULT]\ntype = pcloud\n[named-remote]\n",
+    ],
+)
+async def test_unclassified_rclone_remote_does_not_complete_offsite_step(client, headers, content):
+    config = client._transport.app.state.config
+    if content is not None:
+        config.rclone_config.write_text(content)
+    await _add_target(client, "unrelated-id", "Remote", "rclone")
+    await _exec(
+        client,
+        "UPDATE storage_targets SET config = ? WHERE id = 'unrelated-id'",
+        (json.dumps({"remote_name": "named-remote", "remote_path": "backup"}),),
+    )
+    step = _steps(await _checklist(client, headers))["offsite_target"]
+    assert step["state"] == "todo"
+    assert "physical location" in step["detail"]
+
+
+async def test_unreadable_rclone_target_config_does_not_complete_offsite_step(client, headers):
+    config = client._transport.app.state.config
+    config.rclone_config.write_text("[named-remote]\ntype = pcloud\n")
+    await _add_target(client, "unrelated-id", "Remote", "rclone")
+    await _exec(client, "UPDATE storage_targets SET config = 'enc:v1:invalid' WHERE id = 'unrelated-id'")
+    assert _steps(await _checklist(client, headers))["offsite_target"]["state"] == "todo"
 
 
 async def test_notifications_require_an_enabled_channel(client, headers):

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from app.core.config import ArkiveConfig
 from app.core.security import decrypt_value, encrypt_value  # noqa: F401 (encrypt_value re-exported for callers)
+from app.services.repo_paths import existing_remote, rclone_remote_name
 from app.utils.redact import redact_credentials
 from app.utils.subprocess_runner import run_command
 
@@ -64,6 +65,13 @@ class CloudManager:
         if target_type == "local":
             return  # Local targets don't need rclone config
 
+        if target_type == "rclone":
+            name = existing_remote(cfg)
+            async with self._config_lock:
+                if not any(line.strip() == f"[{name}]" for line in self._read_config()):
+                    raise RcloneConfigError("Named remote not found in /config/rclone.conf")
+            return  # Administrator-owned remote: never rewrite its credentials.
+
         if not _SECTION_NAME_RE.match(target_id):
             raise RcloneConfigError(f"Invalid target id for rclone section: {target_id!r}")
 
@@ -110,7 +118,6 @@ class CloudManager:
     async def test_target(self, target: dict) -> dict:
         """Test connectivity to a storage target."""
         target_type = target.get("type", "")
-        target_id = target.get("id", "")
 
         if target_type == "local":
             path = target.get("config", {}).get("path", "")
@@ -122,7 +129,7 @@ class CloudManager:
         env["RCLONE_CONFIG"] = str(self.rclone_config)
 
         result = await run_command(
-            ["rclone", "lsd", f"{target_id}:"],
+            ["rclone", "lsd", f"{rclone_remote_name(target)}:"],
             env=env,
             timeout=30,
         )

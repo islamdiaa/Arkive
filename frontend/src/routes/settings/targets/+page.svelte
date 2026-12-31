@@ -34,6 +34,7 @@
 		{ value: 'b2', label: 'Backblaze B2' },
 		{ value: 's3', label: 'Amazon S3' },
 		{ value: 'wasabi', label: 'Wasabi' },
+		{ value: 'rclone', label: 'Existing rclone remote' },
 		{ value: 'sftp', label: 'SFTP' },
 		{ value: 'dropbox', label: 'Dropbox' },
 		{ value: 'gdrive', label: 'Google Drive' },
@@ -61,6 +62,10 @@
 		],
 		local: [
 			{ key: 'path', label: 'Local Path', type: 'text' },
+		],
+		rclone: [
+			{ key: 'remote_name', label: 'Remote name (in /config/rclone.conf)', type: 'text' },
+			{ key: 'remote_path', label: 'Remote directory (relative)', type: 'text' },
 		],
 		wasabi: [
 			{ key: 'access_key', label: 'Access Key', type: 'text' },
