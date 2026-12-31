@@ -280,7 +280,7 @@ async def scan_directories(db: aiosqlite.Connection = Depends(get_db)):
     # media/isos here, as they should go through the normal skip-name and
     # media-dominated filtering in the dynamic discovery pass.
     known_paths: dict[str, tuple[str, str, list[str]]] = {
-        "/mnt/user/appdata": ("Appdata", "critical", ["*.log", "cache/", "thumbs/"]),
+        "/mnt/user/appdata": ("Appdata", "critical", ["cache/", "thumbs/"]),
         "/mnt/user/system/docker": ("Docker", "recommended", []),
         "/mnt/user/domains": ("VMs", "recommended", []),
     }
@@ -360,15 +360,15 @@ async def scan_directories(db: aiosqlite.Connection = Depends(get_db)):
                 if name.lower() == "appdata":
                     priority = "critical"
                     reason = "Container configuration data"
-                    excludes = ["*.log", "cache/", "thumbs/"]
+                    excludes = ["cache/", "thumbs/"]
                 elif size < SMALL_DIR_THRESHOLD:
                     priority = "recommended"
                     reason = f"Small directory ({_human_size(size)})"
-                    excludes = ["*.log"]
+                    excludes = []
                 else:
                     priority = "optional"
                     reason = f"Large directory ({_human_size(size)})"
-                    excludes = ["*.log", "cache/"]
+                    excludes = ["cache/"]
 
                 label = name.replace("-", " ").replace("_", " ").title()
 

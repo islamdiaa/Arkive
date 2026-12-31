@@ -1,6 +1,8 @@
 """Pydantic models for container/database discovery."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from app.utils.directory_excludes import normalize_directory_patterns
 
 
 class DiscoveredContainer(BaseModel):
@@ -51,6 +53,11 @@ class DirectoryCreate(BaseModel):
     label: str
     exclude_patterns: list[str] = []
     enabled: bool = True
+
+    @field_validator("exclude_patterns")
+    @classmethod
+    def validate_exclude_patterns(cls, value: list[str]) -> list[str]:
+        return normalize_directory_patterns(value)
 
 
 class DirectoryResponse(BaseModel):

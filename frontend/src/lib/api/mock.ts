@@ -819,8 +819,8 @@ function _mockRecoveryKit(): any {
 
 const DEMO_DIRECTORIES = {
   directories: [
-    { id: 'dir-appdata', path: '/mnt/user/appdata', enabled: true, size_bytes: 53687091200, last_scan: new Date(Date.now() - 3600000).toISOString() },
-    { id: 'dir-domains', path: '/mnt/user/domains', enabled: true, size_bytes: 10737418240, last_scan: new Date(Date.now() - 3600000).toISOString() },
+    { id: 'dir-appdata', label: 'Appdata', exclude_patterns: ['*.log', 'cache/'], path: '/mnt/user/appdata', enabled: true, size_bytes: 53687091200, last_scan: new Date(Date.now() - 3600000).toISOString() },
+    { id: 'dir-domains', label: 'VMs', exclude_patterns: [], path: '/mnt/user/domains', enabled: true, size_bytes: 10737418240, last_scan: new Date(Date.now() - 3600000).toISOString() },
   ],
 };
 
@@ -1085,9 +1085,23 @@ export const mockApi = {
   dumpDatabase: async (container: string, dbName: string) => { await delay(1000); return { container_name: container, db_name: dbName, db_type: 'postgres', dump_size_bytes: 52428800, integrity_check: 'ok', dump_path: `/config/dumps/${dbName}.sql`, duration_seconds: 2, status: 'success', error: null }; },
 
   listDirectories: async () => { await delay(); return DEMO_DIRECTORIES; },
-  addDirectory: async (data: any) => { await delay(500); return { ...data, id: 'dir-new-' + Date.now() }; },
-  updateDirectory: async (_id: string, data: any) => { await delay(); return data; },
-  deleteDirectory: async (_id: string) => { await delay(); return { success: true }; },
+  addDirectory: async (data: any) => {
+    await delay(500);
+    const entry = { ...data, id: 'dir-new-' + Date.now(), size_bytes: 0, last_scan: '' };
+    DEMO_DIRECTORIES.directories.push(entry);
+    return { id: entry.id, path: entry.path };
+  },
+  updateDirectory: async (id: string, data: any) => {
+    await delay();
+    const entry = DEMO_DIRECTORIES.directories.find(d => d.id === id);
+    if (entry) Object.assign(entry, data);
+    return { status: 'updated' };
+  },
+  deleteDirectory: async (id: string) => {
+    await delay();
+    DEMO_DIRECTORIES.directories = DEMO_DIRECTORIES.directories.filter(d => d.id !== id);
+    return { success: true };
+  },
   scanDirectories: async () => { await delay(1000); return { ...DEMO_DIRECTORIES, suggestions: DEMO_DIR_SUGGESTIONS, platform: 'unraid' }; },
 
   scanDockerMounts: async () => ({ container_count: 2, mapping_verified: true, mounts: [
