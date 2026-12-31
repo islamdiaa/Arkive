@@ -728,12 +728,17 @@ def verify_sqlite_file(path: Path) -> tuple[str, str]:
             unverifiable, rows = f"app-specific collation/extension: {message}", []
         if rows and rows != ["ok"]:
             text = "; ".join(rows[:5])
-            if sqlite_checks.is_unverifiable(text):
-                unverifiable = f"app-specific collation/extension: {text}"
-            elif skipped_schema and sqlite_checks.only_unused_pages(line for row in rows for line in row.splitlines()):
+            lines = [line for row in rows for line in row.splitlines()]
+            if sqlite_checks.only_harmless(lines):
+                unverifiable = f"full-text index: {text}"
+            elif skipped_schema and sqlite_checks.only_harmless(lines, unused_pages=True):
                 unverifiable = newer
             else:
                 return "failed", f"integrity_check reported: {text[:500]}"
+        if unverifiable:
+            damage = sqlite_checks.table_damage(str(path), tolerant=skipped_schema is not None)
+            if damage:
+                return "failed", f"integrity_check reported: {damage[:500]}"
         if tables == 0:
             return "failed", "no tables found in a non-empty database file"
         if unverifiable:
