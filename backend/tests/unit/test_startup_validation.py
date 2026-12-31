@@ -1,50 +1,21 @@
-"""Unit tests for startup validation logic in main.py.
+"""Test the actual startup validation without contacting Docker."""
 
-These tests exercise the ARKIVE_DEV_MODE branch logic by calling a subprocess
-or by directly patching Path and shutil.which without importing app.main at
-module level (which causes segfaults in the assertion rewriter due to heavy
-native extensions like docker-py).
-"""
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Helper: run the validation logic inline (re-implement the exact checks)
-# ---------------------------------------------------------------------------
 
+def _run_startup_validation(dev_mode: bool, docker_exists: bool, which_map: dict, docker_host: str = "") -> bool:
+    from app.main import _validate_startup
 
-def _run_startup_validation(dev_mode: bool, docker_exists: bool, which_map: dict) -> None:
-    """
-    Replicate the Step 1 & Step 2 validation from lifespan() so we can test
-    the branching logic without importing the full FastAPI app.
-
-    Raises SystemExit when production mode detects a missing dependency.
-    """
-    import logging
-
-    logger = logging.getLogger("arkive.main")
-
-    docker_sock_exists = docker_exists
-
-    if not docker_sock_exists:
-        if dev_mode:
-            logger.warning("Docker socket not found — running in limited mode (dev)")
-        else:
-            logger.critical("Docker socket not found at /var/run/docker.sock")
-            raise SystemExit("Docker socket required. Mount with -v /var/run/docker.sock:/var/run/docker.sock:ro")
-
-    for binary in ["restic", "rclone"]:
-        found = which_map.get(binary)
-        if not found:
-            if dev_mode:
-                logger.warning("Binary not found: %s — limited mode (dev)", binary)
-            else:
-                logger.critical("Required binary not found: %s", binary)
-                raise SystemExit(f"Required binary not found: {binary}. Install it or check your PATH.")
-
-    # sqlite3 is optional
-    if not which_map.get("sqlite3"):
-        logger.info("sqlite3 binary not found — integrity checks will be skipped")
+    with (
+        patch.dict("os.environ", {"DOCKER_HOST": docker_host}),
+        patch("app.services.docker_client.Path.exists", return_value=docker_exists),
+        patch("app.main.Path.mkdir"),
+        patch("app.main.shutil.which", side_effect=which_map.get),
+    ):
+        return _validate_startup(Path("/unused-test-config"), dev_mode)
 
 
 # ---------------------------------------------------------------------------
@@ -163,3 +134,35 @@ def test_sqlite3_optional_in_production():
         docker_exists=True,
         which_map={"restic": "/usr/bin/restic", "rclone": "/usr/bin/rclone", "sqlite3": None},
     )
+
+
+@pytest.mark.parametrize("docker_host", ["tcp://socket-proxy:2375", "unix:///run/user/1000/docker.sock"])
+@pytest.mark.parametrize("dev_mode", [False, True])
+def test_explicit_docker_host_without_default_socket(docker_host, dev_mode):
+    assert (
+        _run_startup_validation(
+            dev_mode=dev_mode,
+            docker_exists=False,
+            which_map={"restic": "/usr/bin/restic", "rclone": "/usr/bin/rclone"},
+            docker_host=docker_host,
+        )
+        is True
+    )
+
+
+def test_dev_mode_without_endpoint_returns_false():
+    assert _run_startup_validation(dev_mode=True, docker_exists=False, which_map={}) is False
+
+
+def test_default_socket_returns_true():
+    assert _run_startup_validation(dev_mode=True, docker_exists=True, which_map={}) is True
+
+
+def test_docker_host_does_not_skip_binary_validation():
+    with pytest.raises(SystemExit, match="restic"):
+        _run_startup_validation(
+            dev_mode=False,
+            docker_exists=False,
+            which_map={},
+            docker_host="tcp://socket-proxy:2375",
+        )
