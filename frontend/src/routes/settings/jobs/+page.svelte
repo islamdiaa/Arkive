@@ -31,7 +31,7 @@
 
 	let deleteConfirmId = '';
 	let deleteConfirmOpen = false;
-	let deleteConfirmName = '';
+	let deleteConfirmMessage = '';
 
 	onMount(async () => {
 		try {
@@ -84,17 +84,23 @@
 
 	function openDeleteConfirm(job: any) {
 		deleteConfirmId = job.id;
-		deleteConfirmName = job.name;
+		deleteConfirmMessage = `Are you sure you want to delete "${job.name}"? This cannot be undone.`;
+		if (job.type === 'db_export') {
+			const root = job.export_path?.replace(/\/ready$/, '') ?? `/config/exports/${job.id}`;
+			deleteConfirmMessage += ` Unencrypted dumps will remain in ${root}/.`;
+		}
 		deleteConfirmOpen = true;
 	}
 
 	async function confirmDeleteJob() {
 		try {
-			await api.deleteJob(deleteConfirmId);
-			jobs = jobs.filter(j => j.id !== deleteConfirmId);
+			const id = deleteConfirmId;
+			const isExport = jobs.find(j => j.id === id)?.type === 'db_export';
+			const result = await api.deleteJob(id);
+			jobs = jobs.filter(j => j.id !== id);
 			deleteConfirmId = '';
 			deleteConfirmOpen = false;
-			addToast({ type: 'success', message: 'Job deleted' });
+			addToast({ type: 'success', message: isExport && result?.message ? result.message : 'Job deleted' });
 		} catch (e: any) {
 			addToast({ type: 'error', message: e.message });
 		}
@@ -106,7 +112,7 @@
 <ConfirmDangerModal
 	bind:open={deleteConfirmOpen}
 	title="Delete Backup Job"
-	message="Are you sure you want to delete &quot;{deleteConfirmName}&quot;? This cannot be undone."
+	message={deleteConfirmMessage}
 	confirmText="DELETE"
 	confirmLabel="Delete Job"
 	on:confirm={confirmDeleteJob}

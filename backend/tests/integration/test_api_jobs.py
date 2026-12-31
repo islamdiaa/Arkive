@@ -286,7 +286,7 @@ async def test_delete_job(jobs_authed_client):
 
     resp = await client.delete(f"/api/jobs/{job_id}", headers=auth_headers(api_key))
     assert resp.status_code == 200
-    assert "deleted" in resp.json()["message"].lower()
+    assert resp.json()["message"] == "Backup job deleted."
 
     # Confirm it's gone
     resp = await client.get(f"/api/jobs/{job_id}", headers=auth_headers(api_key))

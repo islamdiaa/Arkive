@@ -67,6 +67,8 @@ Mount the persistent `/config/exports` directory on the host if needed. Give you
 
 Each completed export appears as `ready/<run-id>/` with its own `arkive-dumps-manifest.json`. Arkive keeps the latest two successful sets. Allow space for both and a new export. Avoid overlapping the external snapshot with the next export. On a failed or incomplete run the previous sets remain available. Check the last successful export time before relying on them.
 
+Deleting a Database Export job leaves its unencrypted dumps in `/config/exports/<job-id>/`. Remove them manually when you no longer need them.
+
 If a database disappears, check discovery and exclusions. Arkive holds back new sets for 30 days from the last successful export unless you explicitly exclude that database. After 30 days, the remaining databases can publish together. Failed dumps, unexpected shrinkage and empty exports still block publication.
 
 Exports cover databases only. The external tool handles encryption, retention and restore tests. An export does not count as an uploaded snapshot or offsite copy.

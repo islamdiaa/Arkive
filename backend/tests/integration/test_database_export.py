@@ -57,6 +57,24 @@ async def test_export_job_crud(tmp_path):
         assert (await client.put(path, json={"schedule": "0 8 * * *"}, headers=headers)).status_code == 200
 
 
+async def test_delete_export_warns_and_keeps_published_files(pipeline, tmp_path):
+    await pipeline.run_backup("exp")
+    root = tmp_path / "exports" / "exp"
+
+    def files():
+        return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    before = files()
+    assert any(p.name == DUMP_MANIFEST_NAME for p in before)
+    async with build_test_client(tmp_path) as client:
+        headers = auth_headers((await do_setup(client))["api_key"])
+        response = await client.delete("/api/jobs/exp", headers=headers)
+        assert response.status_code == 200
+        assert f"Unencrypted dumps remain in {root}/" in response.json()["message"]
+        assert (await client.get("/api/jobs/exp", headers=headers)).status_code == 404
+    assert files() == before
+
+
 @pytest_asyncio.fixture
 async def pipeline(tmp_path, monkeypatch):
     monkeypatch.setenv("ARKIVE_CONFIG_DIR", str(tmp_path))
