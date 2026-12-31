@@ -336,3 +336,27 @@ class TestTestTarget:
             )
         assert result["status"] == "error"
         assert "auth error" in result["message"]
+
+
+async def test_existing_remote_is_preserved_and_used(cloud_mgr):
+    original = "[pcloud]\ntype = pcloud\n"
+    cloud_mgr.rclone_config.write_text(original)
+    target = {"id": "internal-id", "type": "rclone", "config": {"remote_name": "pcloud"}}
+    await cloud_mgr.write_target_config(target)
+    assert cloud_mgr.rclone_config.read_text() == original
+    with patch("app.services.cloud_manager.run_command", new_callable=AsyncMock) as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="", duration_seconds=0.1)
+        result = await cloud_mgr.test_target(target)
+        assert mock_run.call_args.args[0] == ["rclone", "lsd", "pcloud:"]
+        assert result["status"] == "ok"
+    assert cloud_mgr.rclone_config.read_text() == original
+
+
+async def test_existing_remote_missing_is_rejected(cloud_mgr):
+    from app.services.cloud_manager import RcloneConfigError
+
+    with pytest.raises(RcloneConfigError, match="Named remote not found"):
+        await cloud_mgr.write_target_config(
+            {"id": "internal-id", "type": "rclone", "config": {"remote_name": "pcloud"}}
+        )
+    assert not cloud_mgr.rclone_config.exists()

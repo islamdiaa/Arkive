@@ -31,7 +31,7 @@ from app.services.cloud_manager import CloudManager
 from app.services.db_dumper import DBDumper
 from app.services.discovery import DiscoveryEngine
 from app.services.discovery_persistence import persist_discovery_results
-from app.services.docker_client import DockerUnavailableError, ResilientDockerClient
+from app.services.docker_client import DockerUnavailableError, ResilientDockerClient, docker_endpoint_configured
 from app.services.flash_backup import FlashBackup
 from app.services.guided_restore import GuidedRestoreEngine
 from app.services.host_identity import resolve_hostname
@@ -72,20 +72,18 @@ async def _display_hostname(app: FastAPI) -> str:
         return socket.gethostname()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """9-step startup sequence."""
-    # Step 1: Validate mounts
-    docker_sock = Path("/var/run/docker.sock")
-    config_dir = Path(os.environ.get("ARKIVE_CONFIG_DIR", "/config"))
-    dev_mode = os.environ.get("ARKIVE_DEV_MODE", "0") == "1"
-
-    if not docker_sock.exists():
+def _validate_startup(config_dir: Path, dev_mode: bool) -> bool:
+    """Validate startup prerequisites and return whether Docker is configured."""
+    docker_configured = docker_endpoint_configured()
+    if not docker_configured:
         if dev_mode:
-            logger.warning("Docker socket not found — running in limited mode (dev)")
+            logger.warning("Docker endpoint not configured — running in limited mode (dev)")
         else:
-            logger.critical("Docker socket not found at /var/run/docker.sock")
-            raise SystemExit("Docker socket required. Mount with -v /var/run/docker.sock:/var/run/docker.sock:ro")
+            logger.critical("Docker socket not found at /var/run/docker.sock and DOCKER_HOST is not set")
+            raise SystemExit(
+                "Docker socket required. Mount with -v /var/run/docker.sock:/var/run/docker.sock:ro "
+                "or configure DOCKER_HOST."
+            )
 
     config_dir.mkdir(parents=True, exist_ok=True)
 
@@ -101,6 +99,17 @@ async def lifespan(app: FastAPI):
     # sqlite3 is optional (only used for integrity checks)
     if not shutil.which("sqlite3"):
         logger.info("sqlite3 binary not found — integrity checks will be skipped")
+
+    return docker_configured
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """9-step startup sequence."""
+    # Steps 1–2: Validate mounts and binaries
+    config_dir = Path(os.environ.get("ARKIVE_CONFIG_DIR", "/config"))
+    dev_mode = os.environ.get("ARKIVE_DEV_MODE", "0") == "1"
+    docker_configured = _validate_startup(config_dir, dev_mode)
 
     # Step 3: Load config
     config = ArkiveConfig()
@@ -195,8 +204,8 @@ async def lifespan(app: FastAPI):
 
     # Docker client — connects lazily and reconnects after failures, so a slow
     # daemon at boot no longer disables discovery until the next restart.
-    # Only absent in dev mode when no socket is mounted.
-    docker_client = ResilientDockerClient() if docker_sock.exists() else None
+    # Only absent in dev mode when no Docker endpoint is configured.
+    docker_client = ResilientDockerClient() if docker_configured else None
     if docker_client is not None:
         # Connect in the background so a slow daemon doesn't delay serving the UI.
         async def _warm_up_docker() -> None:

@@ -376,6 +376,21 @@ MIGRATIONS: dict[int, list[str]] = {
     9: [
         "ALTER TABLE job_run_targets ADD COLUMN stats TEXT",
     ],
+    10: [
+        # Before directory exclusions were honored, one-click suggestions
+        # silently saved these exact sets. Clear them once, including disabled
+        # directories, rather than shrink backups on upgrade. Match the whole
+        # array regardless of order; leave custom and malformed values alone.
+        """UPDATE watched_directories SET exclude_patterns = '[]'
+           WHERE CASE WHEN json_valid(exclude_patterns) THEN
+               CASE WHEN json_type(exclude_patterns) = 'array' THEN
+                   (SELECT json_group_array(value) FROM (
+                       SELECT value FROM json_each(watched_directories.exclude_patterns)
+                       ORDER BY value
+                   ))
+               END
+           END IN ('["*.log"]', '["*.log","cache/"]', '["*.log","cache/","thumbs/"]')""",
+    ],
 }
 
 

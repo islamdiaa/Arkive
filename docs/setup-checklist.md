@@ -57,7 +57,7 @@ The restore test also counts when there are testable databases but the last dril
 
 ### 3. Keep a copy off this server
 
-**Done when** at least one enabled storage target is not a local path: SFTP, Backblaze B2, S3-compatible, Wasabi, Dropbox or Google Drive. See [Storage providers](storage-providers.md).
+**Done when** at least one enabled storage target is not a local path: SFTP, Backblaze B2, S3-compatible, Wasabi, Dropbox or Google Drive. Existing rclone remotes count when their configured backend type is a known hosted service (pCloud, B2, Google Drive, Dropbox, OneDrive or Azure Blob). Other remotes need a separate check of their physical location. See [Storage providers](storage-providers.md).
 
 A local target never counts, even when its path is a network share mounted on the host. Arkive can't tell such a path apart from a disk in this server, and this step only says "done" when it is sure.
 

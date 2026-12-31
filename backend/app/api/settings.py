@@ -25,6 +25,7 @@ from app.services.freshness import ping_heartbeat
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
 from app.utils.cron import next_fire_times, schedule_problem
+from app.utils.directory_excludes import clear_legacy_suggested_patterns, normalize_directory_patterns
 
 logger = logging.getLogger("arkive.api.settings")
 router = APIRouter(prefix="/settings", tags=["settings"], dependencies=[Depends(require_auth)])
@@ -663,7 +664,7 @@ async def export_config(db: aiosqlite.Connection = Depends(get_db)):
     """Export the entire Arkive configuration as a YAML file."""
     config = {
         "arkive_config": {
-            "version": 1,
+            "version": 2,
             "exported_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "settings": await _get_all_settings_for_export(db),
             "storage_targets": await _get_all_targets_for_export(db),
@@ -835,6 +836,34 @@ async def import_config(
             raise HTTPException(status_code=400, detail=f"'{name}' must be a list")
         return [item for item in value if isinstance(item, dict)]
 
+    # Version 1 (including older files without a version) predates working
+    # directory filters. Apply the same exact-set cleanup as schema migration 10.
+    legacy_export = arkive_config.get("version", 1) == 1
+    imported_dirs = _section("watched_directories")
+    for directory in imported_dirs:
+        raw_patterns = directory.get("exclude_patterns", [])
+        if isinstance(raw_patterns, str):
+            try:
+                raw_patterns = json.loads(raw_patterns)
+            except ValueError:
+                pass
+        if legacy_export:
+            raw_patterns = clear_legacy_suggested_patterns(raw_patterns)
+        try:
+            directory["exclude_patterns"] = normalize_directory_patterns(raw_patterns)
+        except (ValueError, TypeError) as exc:
+            problem = f"Invalid watched directory exclusions for {directory.get('path')!r}: {exc}"
+            if isinstance(raw_patterns, list) and all(isinstance(pattern, str) for pattern in raw_patterns):
+                # Keep invalid legacy lists intact; the backup run warns and ignores
+                # the entire list, rather than silently applying only part of it.
+                warnings.append(f"{problem}; preserved")
+                directory["exclude_patterns"] = raw_patterns
+            else:
+                # The API and the UI only handle lists of strings, so there is
+                # nothing the user could fix there. Import without exclusions.
+                warnings.append(f"{problem}; imported without exclusions")
+                directory["exclude_patterns"] = []
+
     # --- Settings ---
     for setting in _section("settings"):
         key = setting.get("key")
@@ -909,6 +938,11 @@ async def import_config(
 
             status = str(t.get("status") or "unknown")
             provider_errors = _validate_provider_config(ttype, cfg)
+            if ttype == "rclone" and provider_errors:
+                warnings.append(f"Skipped target '{name}': {'; '.join(provider_errors)}")
+                if tid in existing_targets:
+                    kept_ids.add(tid)
+                continue
             if missing_secrets:
                 status = "needs_credentials"
                 warnings.append(
@@ -1027,7 +1061,6 @@ async def import_config(
             await db.execute("DELETE FROM backup_jobs WHERE id = ?", (jid,))
 
     # --- Watched Directories ---
-    imported_dirs = _section("watched_directories")
     if imported_dirs:
         await db.execute("DELETE FROM watched_directories")
         seen_paths: set[str] = set()
@@ -1053,7 +1086,7 @@ async def import_config(
                     _safe_id(d.get("id")),
                     path,
                     _CONTROL_RE.sub("", str(d.get("label") or os.path.basename(path) or "Unnamed")),
-                    json.dumps([str(x) for x in _as_list(d.get("exclude_patterns"))]),
+                    json.dumps(d["exclude_patterns"]),
                     1 if d.get("enabled", True) else 0,
                     d.get("size_bytes"),
                     d.get("file_count"),
@@ -1135,6 +1168,8 @@ async def import_config(
     # Post-commit side effects: rclone remotes and the live scheduler.
     if cloud_manager is not None:
         for tid in removed_target_ids:
+            if existing_targets[tid]["type"] == "rclone":
+                continue
             try:
                 await cloud_manager.remove_target_config(tid)
             except Exception as exc:

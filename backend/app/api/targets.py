@@ -28,6 +28,9 @@ from app.core.dependencies import (
 )
 from app.core.security import decrypt_config, encrypt_config
 from app.models.targets import TargetCreate, TargetUpdate
+from app.services.cloud_manager import RcloneConfigError
+from app.services.rclone_remotes import RemoteStorageError, check_remote_storage
+from app.services.repo_paths import existing_remote, rclone_remote_name
 from app.utils.mounts import ephemeral_path_reason, read_only_mount_for
 
 logger = logging.getLogger("arkive.api.targets")
@@ -67,7 +70,7 @@ OAUTH_PROVIDERS = {
     },
 }
 
-VALID_TYPES = {"b2", "dropbox", "gdrive", "s3", "local", "sftp", "wasabi"}
+VALID_TYPES = {"b2", "dropbox", "gdrive", "s3", "local", "sftp", "wasabi", "rclone"}
 
 
 def _validate_target_id(target_id: str) -> None:
@@ -249,6 +252,11 @@ def _validate_provider_config(provider: str, config: dict) -> list[str]:
     elif provider == "gdrive":
         if not config.get("client_id"):
             errors.append("Client ID is required")
+    elif provider == "rclone":
+        try:
+            existing_remote(config)
+        except ValueError as exc:
+            errors.append(str(exc))
     elif provider == "wasabi":
         if not config.get("access_key"):
             errors.append("Access Key is required")
@@ -257,6 +265,19 @@ def _validate_provider_config(provider: str, config: dict) -> list[str]:
         if not config.get("bucket"):
             errors.append("Bucket name is required")
     return errors
+
+
+def _validate_remote_storage(cloud_manager, target_type: str, config: dict) -> list[str]:
+    """Refuse an existing remote whose backups would be lost (see check_remote_storage)."""
+    if cloud_manager is None or target_type != "rclone":
+        return []
+    try:
+        check_remote_storage(cloud_manager.rclone_config, {"type": target_type, "config": config})
+    except RemoteStorageError as exc:
+        return [str(exc)]
+    except ValueError:
+        pass  # an invalid name or path, reported by _validate_provider_config
+    return []
 
 
 async def _write_rclone_section(cloud_manager, target_id: str, target_type: str, config: dict) -> str | None:
@@ -355,6 +376,7 @@ async def create_target(
         )
 
     errors = _validate_provider_config(body.type, body.config)
+    errors.extend(_validate_remote_storage(cloud_manager, body.type, body.config))
     if not body.name or not body.name.strip():
         errors.append("Target name is required")
     if body.type == "local":
@@ -468,6 +490,7 @@ async def update_target(
         if target_type == "local":
             errors.extend(_validate_local_path(body.config))
         errors.extend(_validate_provider_config(target_type, body.config))
+        errors.extend(_validate_remote_storage(cloud_manager, target_type, body.config))
         updates.append("config = ?")
         params.append(encrypt_config(body.config, str(config.config_dir)))
 
@@ -575,7 +598,8 @@ async def delete_target(
     await db.commit()
 
     # Drop the rclone.conf section so deleted credentials don't linger on disk.
-    await _remove_rclone_section(cloud_manager, target_id)
+    if row["type"] != "rclone":
+        await _remove_rclone_section(cloud_manager, target_id)
 
     if event_bus is not None:
         await event_bus.publish("target.deleted", {"target_id": target_id, "name": target_name})
@@ -623,12 +647,14 @@ async def test_connection_inline(
             success = result.get("status") == "ok"
             return {"success": success, "message": result.get("message", "")}
         return {"success": False, "message": "Cloud manager not available"}
+    except (RcloneConfigError, RemoteStorageError) as exc:
+        return {"success": False, "message": str(exc)}
     except Exception as exc:
         logger.error("Test connection error for %s: %s", body.type, exc)
         # Don't leak internal error details to client
         return {"success": False, "message": "Connection test failed. Check server logs for details."}
     finally:
-        if cloud_manager is not None:
+        if cloud_manager is not None and body.type != "rclone":
             try:
                 await cloud_manager.remove_target_config(temp_id)
             except Exception as e:
@@ -663,7 +689,7 @@ async def test_target(
             # so keep them off the event loop.
             success, message = await asyncio.to_thread(_probe_local_write, target_config.get("path", ""))
 
-        elif target_type in ("b2", "s3", "sftp", "dropbox", "gdrive", "wasabi"):
+        elif target_type in ("b2", "s3", "sftp", "dropbox", "gdrive", "wasabi", "rclone"):
             if cloud_manager is not None:
                 test_target_dict = {"id": target_id, "type": target_type, "config": target_config}
                 try:
@@ -752,7 +778,7 @@ async def get_target_usage(
     from app.utils.subprocess_runner import run_command
 
     about_result = await run_command(
-        ["rclone", "about", f"{target_id}:", "--json"],
+        ["rclone", "about", f"{rclone_remote_name(usage_target)}:", "--json"],
         env=env,
         timeout=30,
     )

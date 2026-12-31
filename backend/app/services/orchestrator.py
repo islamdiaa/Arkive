@@ -41,8 +41,10 @@ from app.services.lock_manager import (
 )
 from app.services.mysql_accounts import ACCOUNTS_DB_NAME, ACCOUNTS_KIND
 from app.services.notifier import Notifier
+from app.services.rclone_remotes import RemoteStorageError, local_repository_paths
 from app.services.repo_paths import build_repo_path
 from app.services.retention import read_retention_settings
+from app.utils.directory_excludes import filter_explicit_sources, scoped_directory_excludes
 from app.utils.mounts import host_path_for
 
 logger = logging.getLogger("arkive.orchestrator")
@@ -760,10 +762,44 @@ class BackupOrchestrator:
                 backup_paths.extend(resolved_job_paths)
 
                 # Also include enabled watched directories
-                cursor = await db.execute("SELECT path FROM watched_directories WHERE enabled = 1")
+                cursor = await db.execute("SELECT path, exclude_patterns FROM watched_directories WHERE enabled = 1")
+                watched_rules = []
+                watched_excludes = []
                 for row in await cursor.fetchall():
                     if row["path"] not in backup_paths:
                         backup_paths.append(row["path"])
+                    try:
+                        patterns = json.loads(row["exclude_patterns"])
+                        compiled = scoped_directory_excludes(row["path"], patterns)
+                        # This runtime guard also did not exist in releases
+                        # that ignored saved patterns. Preserve the dump source
+                        # without aborting an otherwise recoverable backup.
+                        if not filter_explicit_sources([str(self.config.dump_dir)], [(row["path"], patterns)]):
+                            raise ValueError("exclusions cover Arkive's own dump directory")
+                    except (ValueError, TypeError) as exc:
+                        # Legacy patterns were stored but never applied. Do not
+                        # let an invalid one prevent a backup or apply just the
+                        # valid subset. Keep the saved list for the user to fix.
+                        warning = (
+                            f"Invalid exclusions for watched directory {row['path']!r}: {exc}; "
+                            "backing up without this directory's exclusions"
+                        )
+                        logger.warning("%s", warning)
+                        warnings.append(warning)
+                        continue
+                    watched_excludes.extend(compiled)
+                    watched_rules.append((row["path"], patterns))
+                # Explicit targets bypass restic's filters; do not re-add a
+                # subtree that an enabled watched directory excludes.
+                selected_paths = backup_paths
+                backup_paths = filter_explicit_sources(selected_paths, watched_rules)
+                for path in dict.fromkeys(selected_paths):
+                    if path not in backup_paths:
+                        warning = f"Backup path {path!r} is excluded by a watched directory's exclusions"
+                        logger.warning("%s", warning)
+                        warnings.append(warning)
+                if str(self.config.dump_dir) not in backup_paths:
+                    raise ValueError("Watched directory exclusions cover Arkive's own dump directory")
 
                 # restic silently drops source paths that don't exist; surface
                 # them instead of reporting a backup that misses a directory.
@@ -773,7 +809,9 @@ class BackupOrchestrator:
                     warnings.append(f"backup path(s) not found: {', '.join(missing_paths)}")
 
                 excludes = json.loads(job.get("exclude_patterns", "[]"))
+                excludes.extend(watched_excludes)
                 excludes.extend(await self._internal_excludes(db))
+                warnings.extend(await self._repositories_in_sources(db, backup_paths, watched_rules))
                 tags = [f"job:{job_id}", f"run:{run_id}"]
 
                 for target in targets_json:
@@ -796,27 +834,35 @@ class BackupOrchestrator:
                     async def on_progress(transfer: dict):
                         await self._update_progress(run_id, upload_phase, transfer)
 
+                    storage_error = ""
                     if target.get("type") != "local":
                         # rclone reads credentials from rclone.conf; regenerate
                         # the section so a missing/stale entry can't break uploads.
                         try:
                             await self.cloud_manager.write_target_config(target)
+                        except RemoteStorageError as e:
+                            # The upload would work, and the snapshot would be
+                            # gone after the next update. Fail the target.
+                            storage_error = str(e)
                         except Exception as e:
                             logger.warning(
                                 "Could not write rclone config for %s: %s", target.get("name", target.get("id", "")), e
                             )
 
-                    # Init repo if needed
-                    await self.backup_engine.init_repo(target)
+                    if storage_error:
+                        result = {"status": "failed", "error": storage_error}
+                    else:
+                        # Init repo if needed
+                        await self.backup_engine.init_repo(target)
 
-                    result = await self.backup_engine.backup(
-                        target,
-                        backup_paths,
-                        excludes,
-                        tags,
-                        cancel_check=lambda rid=run_id: self._is_cancelled(rid),
-                        progress_callback=on_progress,
-                    )
+                        result = await self.backup_engine.backup(
+                            target,
+                            backup_paths,
+                            excludes,
+                            tags,
+                            cancel_check=lambda rid=run_id: self._is_cancelled(rid),
+                            progress_callback=on_progress,
+                        )
 
                     if result.get("status") == "cancelled":
                         return await self._cancel(run_id)
@@ -1234,7 +1280,7 @@ class BackupOrchestrator:
         if exports.is_dir() and not exports.is_symlink():
             storage.append(str(exports))
         try:
-            cursor = await db.execute("SELECT id, type, config FROM storage_targets WHERE type = 'local'")
+            cursor = await db.execute("SELECT id, type, config FROM storage_targets WHERE type IN ('local', 'rclone')")
             rows = await cursor.fetchall()
         except Exception as e:
             logger.warning("Could not list local targets for exclusion: %s", e)
@@ -1244,11 +1290,47 @@ class BackupOrchestrator:
                 config = decrypt_config(row[2] or "{}", str(self.config.config_dir))
             except Exception:
                 continue
-            storage.append(build_repo_path({"id": row[0], "type": row[1], "config": config}))
+            target = {"id": row[0], "type": row[1], "config": config}
+            if row[1] == "local":
+                storage.append(build_repo_path(target))
+                continue
+            # An existing rclone remote can lead to a folder on this server.
+            try:
+                paths = local_repository_paths(self.config.rclone_config, target)
+            except ValueError:
+                continue
+            storage.extend(path for path, exact in paths if exact)
         # Dumps still being written (crash leftovers) are never uploaded.
         partials = f"{self.config.dump_dir}/*{PARTIAL_SUFFIX}"
         aliases = await asyncio.to_thread(self._prepare_storage_exclusions, storage, partials)
         return list(dict.fromkeys(storage + [partials] + aliases))
+
+    async def _repositories_in_sources(self, db, sources: list[str], watched_rules: list) -> list[str]:
+        """Warn about a wrapped remote that stores its repository in a backed-up directory.
+
+        A wrapper such as crypt hides the repository's own folder, and the
+        folder around it can hold other data, so Arkive doesn't exclude it.
+        """
+        cursor = await db.execute(
+            "SELECT id, name, type, config FROM storage_targets WHERE type = 'rclone' AND enabled = 1"
+        )
+        warnings = []
+        for row in await cursor.fetchall():
+            # Only a hint: nothing in here may stop the backup.
+            try:
+                config = decrypt_config(row[3] or "{}", str(self.config.config_dir))
+                target = {"id": row[0], "type": row[2], "config": config}
+                for path, exact in local_repository_paths(self.config.rclone_config, target):
+                    source = next((s for s in sources if path == s or path.startswith(s.rstrip("/") + "/")), None)
+                    if exact or source is None or not filter_explicit_sources([path], watched_rules):
+                        continue
+                    warnings.append(
+                        f"{row[1]}: this remote stores its data in {path}, which is inside the backed-up directory "
+                        f"{source}, so every backup copies the repository again. Exclude that folder from {source}"
+                    )
+            except Exception as e:
+                logger.warning("Could not look for local storage behind target %s: %s", row[1], e)
+        return warnings
 
     def _prepare_storage_exclusions(self, storage: list[str], partials: str) -> list[str]:
         """Write exclusion markers into Arkive-owned dirs; return host-path
