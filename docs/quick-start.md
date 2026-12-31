@@ -62,3 +62,26 @@ One more thing the checklist doesn't track: **set a heartbeat URL** (Settings �
 ## Other Docker hosts
 
 Arkive is built for Unraid but runs on any Docker host. The [README](https://github.com/islamdiaa/Arkive#quick-start) has a Docker Compose file and a `docker run` command with the same mappings. On a host without an Unraid flash drive, Arkive skips the flash backup instead of failing it.
+
+### Docker mount inventory
+
+Under **Settings → Directories → Scan Docker mounts**, inspect the bind mounts
+and volumes attached to running and stopped containers. Shared sources list
+all consumers. This is a read-only scan, not a backup policy: watched directories
+and jobs are unchanged. Unattached volumes are not included.
+
+Arkive identifies its own container using Linux mountinfo and translates host
+sources through its Docker mounts. Paths without a verified mapping, or paths
+hidden by another mount, are reported as unavailable. Mount application data
+read-only into Arkive to make it accessible; no additional mounts are created
+by discovery. An accessible result checks only the root, not every descendant,
+application consistency or actual snapshot coverage. On Unraid, the same
+pool-to-user-share path rewriting as database discovery is used when no direct
+host mount matches.
+The rewritten source must still map through an actual Arkive mount; an existing
+path alone is not enough. The host source shown remains the original Docker path.
+
+Mounts used only by Arkive, system paths, sockets, tmpfs, Arkive config/cache,
+conventional `/backups`, local repositories and directories bearing
+`.arkive-exclude` are excluded from candidate status. Review all mounts before selecting data to back up. The inventory never
+enables backup itself.
