@@ -12,10 +12,11 @@ When a version is tagged, its section here becomes the GitHub release notes
 ### Added
 - Honor `DOCKER_HOST` during startup and Docker client initialization, allowing socket proxies and alternative Unix sockets without the default socket mount.
 - Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
-- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning.
+- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning. A remote that stores its data inside the Arkive container is refused, because backups there are lost at the next update.
 
 ### Fixed
-- Apply watched-directory exclusions to file backups. Clear exact legacy suggested exclusion sets on upgrade and stop suggesting `*.log`; invalid saved patterns produce a partial run with a warning instead of preventing uploads. Version 1 configuration imports receive the same cleanup; invalid imported filters are preserved with a warning, and a value that is not a list of strings is left out with a warning. Explicit backup sources excluded by a watched directory are named in a partial run.
+- Apply watched-directory exclusions to file backups. Clear exact legacy suggested exclusion sets on upgrade and stop suggesting `*.log`; invalid saved patterns produce a partial run with a warning instead of preventing uploads. Version 1 configuration imports receive the same cleanup; invalid imported filters are preserved with a warning, and a value that is not a list of strings is left out with a warning. Explicit backup sources excluded by a watched directory are named in a partial run. The coverage card no longer counts a watched directory as protected when another one's exclusions cover it.
+- Leave an `rclone.conf` that is encrypted with a configuration password alone. Adding a cloud target used to make the whole file unreadable.
 
 ## [0.7.8] - 2026-12-30
 
