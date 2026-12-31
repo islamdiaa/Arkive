@@ -55,37 +55,33 @@ class DatabaseExport:
                 raise ValueError(f"Invalid export file: {name}")
 
         # Only prune directories created by Arkive, never arbitrary files in a bind mount.
-        previous = sorted(
-            (
-                p
-                for p in self.ready.iterdir()
-                if re.fullmatch("[a-f0-9]{8}", p.name) and not p.is_symlink() and (p / DUMP_MANIFEST_NAME).is_file()
-            ),
-            key=lambda p: p.stat().st_mtime_ns,
-            reverse=True,
-        )
-        if previous:
-            # Only a published set can reset the loss window. Partial retries
-            # and changes to the directory's mtime must not extend it.
-            last = read_dump_manifest(previous[0])
+        previous = []
+        for folder in self.ready.iterdir():
+            if not re.fullmatch("[a-f0-9]{8}", folder.name) or folder.is_symlink() or not folder.is_dir():
+                continue
+            if not (folder / DUMP_MANIFEST_NAME).is_file():
+                return "Cannot verify previous export manifest"
+            manifest = read_dump_manifest(folder)
             try:
-                published_at = datetime.fromisoformat(last["generated_at"])
+                published_at = datetime.fromisoformat(manifest["generated_at"])
             except (KeyError, TypeError, ValueError):
                 return "Cannot verify previous export manifest"
-            if published_at.tzinfo is None or not last["dumps"]:
+            if published_at.tzinfo is None or not manifest["dumps"]:
                 return "Cannot verify previous export manifest"
+            previous.append((published_at, folder, manifest["dumps"]))
+
+        if previous:
+            # Only use mtime to break ties between sets published in the same second.
+            previous.sort(key=lambda item: (item[0], item[1].stat().st_mtime_ns), reverse=True)
+            published_at, _, dumps = previous[0]
             current = {identity(e) for e in entries if e["kind"] == "database"}
-            missing = [
-                e
-                for e in last["dumps"]
-                if e["kind"] == "database" and identity(e) not in current | exclusions
-            ]
+            missing = [e for e in dumps if e["kind"] == "database" and identity(e) not in current | exclusions]
             if missing and published_at >= loss_cutoff:
                 return "Missing databases: " + ", ".join(f"{e['container_name']}/{e['db_name']}" for e in missing)
 
         (self.staging / ".arkive-export").unlink()
         self.staging.rename(self.destination)
-        for old in previous[1:]:
+        for _, old, _ in previous[1:]:
             try:
                 shutil.rmtree(old)
             except OSError as exc:

@@ -203,12 +203,29 @@ async def test_missing_database_expires_from_last_publication(pipeline, tmp_path
     assert [d["db_type"] for d in read_dump_manifest(ready / result["run_id"])["dumps"]] == ["sqlite"]
 
 
-async def test_bad_previous_manifest_cannot_expire_missing_database(pipeline, tmp_path):
+async def test_touching_an_older_set_cannot_expire_a_recent_database(pipeline, tmp_path):
+    ready = tmp_path / "exports/exp/ready"
+    first = ready / (await pipeline.run_backup("exp"))["run_id"]
+    second = ready / (await pipeline.run_backup("exp"))["run_id"]
+    manifest = read_dump_manifest(first)
+    manifest["generated_at"] = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+    (first / DUMP_MANIFEST_NAME).write_text(json.dumps(manifest))
+    first.touch()
+    pipeline.discovery.scan.return_value.pop()
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+    assert set(ready.iterdir()) == {first, second}
+
+
+@pytest.mark.parametrize("missing", [True, False])
+async def test_bad_previous_manifest_cannot_expire_missing_database(pipeline, tmp_path, missing):
     result = await pipeline.run_backup("exp")
     ready = tmp_path / "exports/exp/ready"
     published = ready / result["run_id"]
     pipeline.discovery.scan.return_value.pop()
-    (published / DUMP_MANIFEST_NAME).write_text(json.dumps({"dumps": [], "generated_at": "bad"}))
+    if missing:
+        (published / DUMP_MANIFEST_NAME).unlink()
+    else:
+        (published / DUMP_MANIFEST_NAME).write_text(json.dumps({"dumps": [], "generated_at": "bad"}))
     assert (await pipeline.run_backup("exp"))["status"] != "success"
     assert list(ready.iterdir()) == [published]
 
