@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -664,7 +664,8 @@ class BackupOrchestrator:
                 if not successes:
                     warnings.append("No databases exported")
                 if not warnings:
-                    missing = await asyncio.to_thread(export.publish, dump_results, excluded_keys)
+                    cutoff = datetime.now(UTC).replace(microsecond=0) - timedelta(days=self.database_loss_window_days)
+                    missing = await asyncio.to_thread(export.publish, dump_results, excluded_keys, cutoff)
                     if missing:
                         warnings.append(missing)
                 if warnings:

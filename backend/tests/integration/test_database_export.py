@@ -1,6 +1,7 @@
 """Exercise the real dump pipeline with SQLite files and a Docker test double."""
 
 import gzip
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -14,7 +15,8 @@ from app.core.config import ArkiveConfig
 from app.core.database import init_db, run_migrations
 from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
 from app.services.database_health import database_health
-from app.services.db_dumper import DBDumper, read_dump_manifest
+from app.services.db_dumper import DUMP_MANIFEST_NAME, DBDumper, read_dump_manifest
+from app.services.db_exclusions import set_excluded
 from app.services.freshness import evaluate_freshness
 from app.services.orchestrator import BackupOrchestrator
 from tests.conftest import auth_headers, build_test_client, do_setup
@@ -136,6 +138,50 @@ async def test_failed_export_keeps_last_two(pipeline, tmp_path):
     (tmp_path / "app.db").unlink()
     assert (await pipeline.run_backup("exp"))["status"] == "failed"
     assert {p.name for p in ready.iterdir()} == {r["run_id"] for r in runs[-2:]}
+
+
+async def test_missing_database_expires_from_last_publication(pipeline, tmp_path, monkeypatch):
+    ready = tmp_path / "exports/exp/ready"
+    first = await pipeline.run_backup("exp")
+    published = ready / first["run_id"]
+    timestamp = datetime.fromisoformat(read_dump_manifest(published)["generated_at"])
+    clock = MagicMock()
+    monkeypatch.setattr("app.services.orchestrator.datetime", clock)
+    pipeline.discovery.scan.return_value.pop()
+    for days in (1, 29, 30):
+        clock.now.return_value = timestamp + timedelta(days=days)
+        assert (await pipeline.run_backup("exp"))["status"] == "partial"
+        assert list(ready.iterdir()) == [published]
+    clock.now.return_value += timedelta(seconds=1)
+    remaining = pipeline.discovery.scan.return_value
+    pipeline.discovery.scan.return_value = []
+    assert (await pipeline.run_backup("exp"))["status"] == "failed"
+    pipeline.discovery.scan.return_value = remaining
+    with monkeypatch.context() as patch:
+        patch.setattr(DBDumper, "_update_manifest", AsyncMock())
+        assert (await pipeline.run_backup("exp"))["status"] == "failed"
+    assert list(ready.iterdir()) == [published]
+    result = await pipeline.run_backup("exp")
+    assert result["status"] == "success"
+    assert set(ready.iterdir()) == {published, ready / result["run_id"]}
+    assert [d["db_type"] for d in read_dump_manifest(ready / result["run_id"])["dumps"]] == ["sqlite"]
+
+
+async def test_bad_previous_manifest_cannot_expire_missing_database(pipeline, tmp_path):
+    result = await pipeline.run_backup("exp")
+    ready = tmp_path / "exports/exp/ready"
+    published = ready / result["run_id"]
+    pipeline.discovery.scan.return_value.pop()
+    (published / DUMP_MANIFEST_NAME).write_text(json.dumps({"dumps": [], "generated_at": "bad"}))
+    assert (await pipeline.run_backup("exp"))["status"] != "success"
+    assert list(ready.iterdir()) == [published]
+
+
+async def test_explicit_exclusion_does_not_wait_for_loss_window(pipeline):
+    assert (await pipeline.run_backup("exp"))["status"] == "success"
+    async with aiosqlite.connect(pipeline.config.db_path) as db:
+        await set_excluded(db, _pg_db().model_dump(), True)
+    assert (await pipeline.run_backup("exp"))["status"] == "success"
 
 
 async def test_export_only_shrink_can_be_accepted(pipeline, tmp_path):

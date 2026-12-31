@@ -3,6 +3,7 @@
 import logging
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from app.services.db_dumper import DUMP_MANIFEST_NAME, DumpResult, read_dump_manifest
@@ -42,7 +43,7 @@ class DatabaseExport:
         if self._prepared and self.staging.exists():
             shutil.rmtree(self.staging)
 
-    def publish(self, results: list[DumpResult], exclusions: set[str]) -> str | None:
+    def publish(self, results: list[DumpResult], exclusions: set[str], loss_cutoff: datetime) -> str | None:
         """Return a coverage warning without publishing if a database disappeared."""
         entries = read_dump_manifest(self.staging)["dumps"]
         sizes = {Path(r.dump_path).name: r.dump_size_bytes for r in results if r.status == "success"}
@@ -64,13 +65,22 @@ class DatabaseExport:
             reverse=True,
         )
         if previous:
+            # Only a published set can reset the loss window. Partial retries
+            # and changes to the directory's mtime must not extend it.
+            last = read_dump_manifest(previous[0])
+            try:
+                published_at = datetime.fromisoformat(last["generated_at"])
+            except (KeyError, TypeError, ValueError):
+                return "Cannot verify previous export manifest"
+            if published_at.tzinfo is None or not last["dumps"]:
+                return "Cannot verify previous export manifest"
             current = {identity(e) for e in entries if e["kind"] == "database"}
             missing = [
                 e
-                for e in read_dump_manifest(previous[0])["dumps"]
+                for e in last["dumps"]
                 if e["kind"] == "database" and identity(e) not in current | exclusions
             ]
-            if missing:
+            if missing and published_at >= loss_cutoff:
                 return "Missing databases: " + ", ".join(f"{e['container_name']}/{e['db_name']}" for e in missing)
 
         (self.staging / ".arkive-export").unlink()

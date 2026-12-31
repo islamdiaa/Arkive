@@ -65,7 +65,9 @@ In **Settings → Jobs**, create a **Database Export** job and choose a schedule
 
 Mount the persistent `/config/exports` directory on the host if needed. Give your backup tool read-only access to the job's `ready` directory shown in Settings. Protect the files as secrets. Local dumps are unencrypted and can include database roles and password hashes. Keep the manifest with its dump files.
 
-Each completed export appears as `ready/<run-id>/` with its own `arkive-dumps-manifest.json`. Arkive keeps the latest two successful sets. Allow space for both and a new export. Avoid overlapping the external snapshot with the next export. On a failed or incomplete run the previous sets remain available. Check the last successful export time before relying on them. If a database is missing, check discovery and exclusions. For an intentionally retired database, archive the prior sets outside the job folder before starting a new baseline.
+Each completed export appears as `ready/<run-id>/` with its own `arkive-dumps-manifest.json`. Arkive keeps the latest two successful sets. Allow space for both and a new export. Avoid overlapping the external snapshot with the next export. On a failed or incomplete run the previous sets remain available. Check the last successful export time before relying on them.
+
+If a database disappears, check discovery and exclusions. Arkive holds back new sets for 30 days from the last successful export unless you explicitly exclude that database. After 30 days, the remaining databases can publish together. Failed dumps, unexpected shrinkage and empty exports still block publication.
 
 Exports cover databases only. The external tool handles encryption, retention and restore tests. An export does not count as an uploaded snapshot or offsite copy.
 
