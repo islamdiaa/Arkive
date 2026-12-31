@@ -28,6 +28,8 @@ from app.core.dependencies import (
 )
 from app.core.security import decrypt_config, encrypt_config
 from app.models.targets import TargetCreate, TargetUpdate
+from app.services.cloud_manager import RcloneConfigError
+from app.services.rclone_remotes import RemoteStorageError, check_remote_storage
 from app.services.repo_paths import existing_remote, rclone_remote_name
 from app.utils.mounts import ephemeral_path_reason, read_only_mount_for
 
@@ -265,6 +267,19 @@ def _validate_provider_config(provider: str, config: dict) -> list[str]:
     return errors
 
 
+def _validate_remote_storage(cloud_manager, target_type: str, config: dict) -> list[str]:
+    """Refuse an existing remote whose backups would be lost (see check_remote_storage)."""
+    if cloud_manager is None or target_type != "rclone":
+        return []
+    try:
+        check_remote_storage(cloud_manager.rclone_config, {"type": target_type, "config": config})
+    except RemoteStorageError as exc:
+        return [str(exc)]
+    except ValueError:
+        pass  # an invalid name or path, reported by _validate_provider_config
+    return []
+
+
 async def _write_rclone_section(cloud_manager, target_id: str, target_type: str, config: dict) -> str | None:
     """Write (or refresh) the rclone.conf section for a non-local target.
 
@@ -361,6 +376,7 @@ async def create_target(
         )
 
     errors = _validate_provider_config(body.type, body.config)
+    errors.extend(_validate_remote_storage(cloud_manager, body.type, body.config))
     if not body.name or not body.name.strip():
         errors.append("Target name is required")
     if body.type == "local":
@@ -474,6 +490,7 @@ async def update_target(
         if target_type == "local":
             errors.extend(_validate_local_path(body.config))
         errors.extend(_validate_provider_config(target_type, body.config))
+        errors.extend(_validate_remote_storage(cloud_manager, target_type, body.config))
         updates.append("config = ?")
         params.append(encrypt_config(body.config, str(config.config_dir)))
 
@@ -630,6 +647,8 @@ async def test_connection_inline(
             success = result.get("status") == "ok"
             return {"success": success, "message": result.get("message", "")}
         return {"success": False, "message": "Cloud manager not available"}
+    except (RcloneConfigError, RemoteStorageError) as exc:
+        return {"success": False, "message": str(exc)}
     except Exception as exc:
         logger.error("Test connection error for %s: %s", body.type, exc)
         # Don't leak internal error details to client

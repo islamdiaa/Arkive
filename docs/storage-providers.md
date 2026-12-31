@@ -66,6 +66,10 @@ Configure a named remote (for example pCloud) using rclone outside Arkive. Copy 
 
 Select **Existing rclone remote**, enter its name (letters, digits, underscores and hyphens) and a relative directory such as `backup/arkive`. The repository is `rclone:pcloud:backup/arkive/arkive-backups` for a remote named `pcloud`. The directory may be empty to use the remote root. For this provider use only ASCII letters, digits, dots, underscores, hyphens and slashes in directory names; dot and parent segments are rejected. The connection test lists the remote root; it does not prove that the repository is writable. Keep credentials and the restic password separately for disaster recovery. Removing the target does not remove the remote configuration. The setup checklist counts known hosted backend types (pCloud, B2, Google Drive, Dropbox, OneDrive and Azure Blob). Other named remotes require a separate check of their physical location. This is a configuration check, not proof of a successful offsite backup.
 
+A remote can also lead to a folder on this server: type `local`, or a wrapper such as `alias`, `crypt` or `union` around a local path. That folder must be on a path mapped into the container. Arkive refuses a remote that stores data inside the container's own filesystem, and fails the target in a backup run if the remote changes to one later, because those files disappear when the container is re-created. Arkive keeps the repository out of its own backups, except behind a wrapper that hides folder names, such as `crypt`: if such a folder is inside a watched directory, exclude it there, and Arkive warns until you do. For a folder on this server, a [local path](#local-path) target is simpler.
+
+Arkive can't use an `rclone.conf` that is encrypted with a configuration password.
+
 ### pCloud European accounts
 
 When configuring a pCloud remote using separate browser
