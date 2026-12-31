@@ -2,8 +2,10 @@
 
 import gzip
 import json
+import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
@@ -14,6 +16,7 @@ from app.api.setup_checklist import _first_backup
 from app.core.config import ArkiveConfig
 from app.core.database import init_db, run_migrations
 from app.models.discovery import DiscoveredContainer, DiscoveredDatabase
+from app.services.database_export import DatabaseExport
 from app.services.database_health import HISTORY_RECORDS, database_health
 from app.services.db_dumper import DUMP_MANIFEST_NAME, DBDumper, read_dump_manifest
 from app.services.db_exclusions import set_excluded
@@ -176,6 +179,105 @@ async def test_failed_export_keeps_last_two(pipeline, tmp_path):
     assert {p.name for p in ready.iterdir()} == {r["run_id"] for r in runs[-2:]}
 
 
+async def test_interrupted_prune_leaves_only_complete_sets_and_retries_at_start(pipeline, tmp_path, monkeypatch):
+    ready = tmp_path / "exports/exp/ready"
+    oldest = ready / (await pipeline.run_backup("exp"))["run_id"]
+    newest = ready / (await pipeline.run_backup("exp"))["run_id"]
+    interrupted = []
+    remove = shutil.rmtree
+
+    def interrupt(folder, *args, **kwargs):
+        if Path(folder).name == oldest.name:
+            (folder / DUMP_MANIFEST_NAME).unlink()
+            interrupted.append(folder)
+            raise OSError("interrupted after removing the manifest")
+        return remove(folder, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", interrupt)
+        published = await pipeline.run_backup("exp")
+    assert published["status"] == "success"
+    assert len(interrupted) == 1 and interrupted[0].exists()
+    expected = {newest, ready / published["run_id"]}
+    assert set(ready.iterdir()) == expected
+    assert all(read_dump_manifest(folder)["dumps"] for folder in expected)
+
+    # Even a run which never publishes must finish the previous cleanup.
+    pg = pipeline.discovery.scan.return_value.pop()
+    assert (await pipeline.run_backup("exp"))["status"] == "partial"
+    assert not interrupted[0].exists()
+    assert set(ready.iterdir()) == expected
+    pipeline.discovery.scan.return_value.append(pg)
+    for _ in range(3):
+        assert (await pipeline.run_backup("exp"))["status"] == "success"
+        assert len(list(ready.iterdir())) == 2
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_interrupted_staging_cleanup_keeps_marker_until_last(tmp_path, monkeypatch, restart):
+    export = DatabaseExport(tmp_path, "exp", "00000001")
+    export.prepare()
+    staging = export.staging
+    marker = staging / ".arkive-export"
+    (staging / "unfinished").mkdir()
+
+    def interrupt(folder):
+        # A recursive delete of staging may visit its marker first.
+        if folder == staging:
+            marker.unlink()
+        raise OSError("interrupted during cleanup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            if restart:
+                DatabaseExport(tmp_path, "exp", "00000002").prepare()
+            else:
+                export.discard()
+    assert marker.is_file()
+    DatabaseExport(tmp_path, "exp", "00000003").prepare()
+    assert list(staging.iterdir()) == [marker]
+
+
+def test_empty_staging_after_marker_removal_can_be_reused(tmp_path):
+    export = DatabaseExport(tmp_path, "exp", "00000001")
+    export.staging.mkdir(parents=True)
+    export.prepare()
+    assert (export.staging / ".arkive-export").is_file()
+
+
+@pytest.mark.parametrize("name", [".staging", ".pruning"])
+def test_cleanup_refuses_unowned_files_and_linked_markers(tmp_path, name):
+    export = DatabaseExport(tmp_path, "exp", "00000001")
+    folder = tmp_path / "exports/exp" / name
+    folder.mkdir(parents=True)
+    keep = folder / "keep"
+    keep.write_text("unrelated")
+    with pytest.raises(ValueError):
+        export.prepare()
+    (folder / ".arkive-export").symlink_to(keep)
+    with pytest.raises(ValueError):
+        export.prepare()
+    assert keep.read_text() == "unrelated"
+
+
+async def test_failed_publication_rename_leaves_recoverable_staging(pipeline, tmp_path, monkeypatch):
+    staging = tmp_path / "exports/exp/.staging"
+    rename = Path.rename
+
+    def fail_rename(path, target):
+        if path == staging:
+            assert (staging / ".arkive-export").is_file()
+            raise OSError("publication interrupted")
+        return rename(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_rename)
+        result = await pipeline.run_backup("exp")
+        assert result["status"] == "failed" and "publication interrupted" in result["error"]
+    assert (await pipeline.run_backup("exp"))["status"] == "success"
+
+
 async def test_missing_database_expires_from_last_publication(pipeline, tmp_path, monkeypatch):
     ready = tmp_path / "exports/exp/ready"
     first = await pipeline.run_backup("exp")
@@ -264,7 +366,11 @@ async def test_bad_previous_manifest_cannot_expire_missing_database(pipeline, tm
         (published / DUMP_MANIFEST_NAME).unlink()
     else:
         (published / DUMP_MANIFEST_NAME).write_text(json.dumps({"dumps": [], "generated_at": "bad"}))
-    assert (await pipeline.run_backup("exp"))["status"] != "success"
+    blocked = await pipeline.run_backup("exp")
+    assert blocked["status"] == "partial"
+    with sqlite3.connect(pipeline.config.db_path) as db:
+        message = db.execute("SELECT error_message FROM job_runs WHERE id = ?", (blocked["run_id"],)).fetchone()[0]
+    assert "Cannot verify previous export manifest" in message and published.name in message
     assert list(ready.iterdir()) == [published]
 
 

@@ -10,6 +10,36 @@ from app.services.db_dumper import DUMP_MANIFEST_NAME, DumpResult, read_dump_man
 from app.services.db_exclusions import identity
 
 logger = logging.getLogger("arkive.database_export")
+_MARKER = ".arkive-export"
+
+
+def _create_work_dir(folder: Path) -> None:
+    folder.mkdir(mode=0o700)
+    (folder / _MARKER).touch(mode=0o600, exist_ok=False)
+
+
+def _remove_work_dir(folder: Path) -> None:
+    """Keep proof of ownership until all contents have been removed."""
+    if folder.is_symlink():
+        raise ValueError(f"Export directory must not be a symbolic link: {folder}")
+    if not folder.exists():
+        return
+    marker = folder / _MARKER
+    if marker.is_symlink() or not marker.is_file():
+        # A stop between mkdir and touch, or unlink and rmdir, leaves an empty folder.
+        if any(folder.iterdir()):
+            raise ValueError(f"Refusing to clean unknown export directory: {folder}")
+        folder.rmdir()
+        return
+    for entry in folder.iterdir():
+        if entry == marker:
+            continue
+        if not entry.is_symlink() and entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    marker.unlink()
+    folder.rmdir()
 
 
 class DatabaseExport:
@@ -20,6 +50,7 @@ class DatabaseExport:
             raise ValueError("Invalid database export ID")
         root = config_dir / "exports" / job_id
         self.staging = root / ".staging"
+        self.pruning = root / ".pruning"
         self._prepared = False
         self.ready = root / "ready"
         self.destination = self.ready / run_id
@@ -29,19 +60,14 @@ class DatabaseExport:
             if path.is_symlink():
                 raise ValueError("Export directories must not be symbolic links")
             path.mkdir(mode=0o700, exist_ok=True)
-        if self.staging.is_symlink():
-            raise ValueError("Export staging must not be a symbolic link")
-        if self.staging.exists():
-            if not (self.staging / ".arkive-export").is_file():
-                raise ValueError("Refusing to clean unknown staging directory")
-            shutil.rmtree(self.staging)
-        self.staging.mkdir(mode=0o700)
+        _remove_work_dir(self.pruning)
+        _remove_work_dir(self.staging)
+        _create_work_dir(self.staging)
         self._prepared = True
-        (self.staging / ".arkive-export").touch(mode=0o600)
 
     def discard(self) -> None:
-        if self._prepared and self.staging.exists():
-            shutil.rmtree(self.staging)
+        if self._prepared:
+            _remove_work_dir(self.staging)
 
     def publish(self, results: list[DumpResult], exclusions: set[str], loss_cutoff: datetime) -> str | None:
         """Return a coverage warning without publishing if a database disappeared."""
@@ -59,15 +85,16 @@ class DatabaseExport:
         for folder in self.ready.iterdir():
             if not re.fullmatch("[a-f0-9]{8}", folder.name) or folder.is_symlink() or not folder.is_dir():
                 continue
+            warning = f"Cannot verify previous export manifest in {folder.name}"
             if not (folder / DUMP_MANIFEST_NAME).is_file():
-                return "Cannot verify previous export manifest"
+                return warning
             manifest = read_dump_manifest(folder, strict=True)
             try:
                 published_at = datetime.fromisoformat(manifest["generated_at"])
             except (KeyError, TypeError, ValueError):
-                return "Cannot verify previous export manifest"
+                return warning
             if published_at.tzinfo is None or published_at > datetime.now(UTC) or not manifest["dumps"]:
-                return "Cannot verify previous export manifest"
+                return warning
             previous.append((published_at, folder, manifest["dumps"]))
 
         if previous:
@@ -79,11 +106,20 @@ class DatabaseExport:
             if missing and published_at >= loss_cutoff:
                 return "Missing databases: " + ", ".join(f"{e['container_name']}/{e['db_name']}" for e in missing)
 
-        (self.staging / ".arkive-export").unlink()
         self.staging.rename(self.destination)
-        for _, old, _ in previous[1:]:
+        self._prepared = False
+        try:
+            (self.destination / _MARKER).unlink()
+        except OSError as exc:
+            logger.warning("Could not remove export marker in %s: %s", self.destination, exc)
+
+        # A stopped recursive delete must never leave a partial set in ready.
+        if len(previous) > 1:
             try:
-                shutil.rmtree(old)
+                _create_work_dir(self.pruning)
+                for _, old, _ in previous[1:]:
+                    old.rename(self.pruning / old.name)
+                _remove_work_dir(self.pruning)
             except OSError as exc:
-                logger.warning("Could not prune old database export %s: %s", old, exc)
+                logger.warning("Could not prune old database exports in %s: %s", self.pruning, exc)
         return None
