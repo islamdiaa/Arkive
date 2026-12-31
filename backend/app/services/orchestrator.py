@@ -1008,10 +1008,11 @@ class BackupOrchestrator:
             )
 
             try:
+                prefix = "" if export else "Backup "
                 await self.notifier.send(
                     "backup.failed",
                     "Database Export Failed" if export else "Backup Failed",
-                    f"'{job.get('name', job_id)}' failed: {str(e)[:200]}",
+                    f"{prefix}'{job.get('name', job_id)}' failed: {str(e)[:200]}",
                     severity="error",
                     job_id=job_id,
                 )

@@ -57,6 +57,24 @@ async def test_export_job_crud(tmp_path):
         assert (await client.put(path, json={"schedule": "0 8 * * *"}, headers=headers)).status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("job_id", "title", "body"),
+    [
+        ("normal", "Backup Failed", "Backup 'Nightly' failed"),
+        ("exp", "Database Export Failed", "'Exports' failed"),
+    ],
+)
+async def test_failure_notification(pipeline, monkeypatch, job_id, title, body):
+    with sqlite3.connect(pipeline.config.db_path) as db:
+        db.execute("INSERT INTO backup_jobs(id,name,type,schedule) VALUES('normal','Nightly','full','0 2 * * *')")
+    error = "x" * 220
+    monkeypatch.setattr(pipeline, "_check_disk_space_for_backup", AsyncMock(side_effect=RuntimeError(error)))
+    assert (await pipeline.run_backup(job_id))["status"] == "failed"
+    pipeline.notifier.send.assert_awaited_once_with(
+        "backup.failed", title, f"{body}: {error[:200]}", severity="error", job_id=job_id
+    )
+
+
 async def test_delete_export_warns_and_keeps_published_files(pipeline, tmp_path):
     await pipeline.run_backup("exp")
     root = tmp_path / "exports" / "exp"
