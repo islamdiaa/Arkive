@@ -1453,6 +1453,24 @@ async def test_recover_after_restart_and_container_sweep(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_container_sweep_only_removes_drill_containers(tmp_path):
+    """A Docker API proxy that drops the label filter lists the whole server."""
+    cfg = await _make_cfg(tmp_path)
+    docker = FakeDocker()
+    drill = FakeContainer(docker, {"name": "arkive-drill-old-0-0", "labels": {"arkive.drill": "old"}})
+    others = [
+        FakeContainer(docker, {"name": "plex", "labels": {"maintainer": "someone"}}),
+        FakeContainer(docker, {"name": "postgres", "labels": {}}),
+    ]
+    docker.leftovers = [*others, drill]
+    engine = _engine(cfg, None, docker)
+
+    assert await engine.remove_leftover_containers() == 1
+    assert drill.removed == {"force": True, "v": True}
+    assert not any(getattr(c, "removed", None) for c in others)
+
+
+@pytest.mark.asyncio
 async def test_container_sweep_without_docker_is_noop(tmp_path):
     cfg = await _make_cfg(tmp_path)
     engine = _engine(cfg, None, None)
