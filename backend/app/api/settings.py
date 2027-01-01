@@ -687,7 +687,7 @@ async def export_config(db: aiosqlite.Connection = Depends(get_db)):
 # Placeholders produced by export/list redaction. A secret with one of these
 # values was never really exported and must not overwrite the stored secret.
 _REDACTED_PLACEHOLDERS = {REDACTED, "***", "••••••", "[REDACTED]", "***REDACTED***"}
-_VALID_JOB_TYPES = {"full", "db_dump", "flash"}
+_VALID_JOB_TYPES = {"full", "db_dump", "db_export", "flash"}
 _BLOCKED_DIR_PREFIXES = (
     "/etc",
     "/usr",
@@ -992,8 +992,9 @@ async def import_config(
     imported_job_rows: list[dict] = []
     imported_jobs = _section("backup_jobs")
     if imported_jobs:
-        cursor = await db.execute("SELECT id FROM backup_jobs")
-        old_job_ids = {row["id"] for row in await cursor.fetchall()}
+        cursor = await db.execute("SELECT id, type FROM backup_jobs")
+        old_types = {row["id"]: row["type"] for row in await cursor.fetchall()}
+        old_job_ids = set(old_types)
         kept_job_ids: set[str] = set()
         for j in imported_jobs:
             jid = _safe_id(j.get("id"))
@@ -1002,6 +1003,12 @@ async def import_config(
             name = _CONTROL_RE.sub("", str(j.get("name") or "Unnamed Job"))[:100] or "Unnamed Job"
             jtype = str(j.get("type") or "full")
             schedule = str(j.get("schedule") or "0 2 * * *").strip()
+            # Run history inherits its job's type. Keep local exports separate from snapshots.
+            if jid in old_types and (old_types[jid] == "db_export") != (jtype == "db_export"):
+                warnings.append(f"Kept existing job '{jid}': cannot switch between exports and backups")
+                kept_job_ids.add(jid)
+                old_job_ids.discard(jid)
+                continue
             if jtype not in _VALID_JOB_TYPES:
                 warnings.append(f"Skipped job '{name}': unsupported type '{jtype}'")
                 continue
@@ -1011,6 +1018,11 @@ async def import_config(
             targets = [str(x) for x in _as_list(j.get("targets"))]
             directories = [str(x) for x in _as_list(j.get("directories"))]
             excludes = [str(x) for x in _as_list(j.get("exclude_patterns"))]
+            if jtype == "db_export":
+                if targets or directories or excludes or not j.get("include_databases", True) or j.get("include_flash"):
+                    warnings.append(f"Skipped job '{name}': invalid database export settings")
+                    continue
+                j = {**j, "include_flash": False}
             if any(d.startswith("-") or _CONTROL_RE.search(d) for d in directories):
                 warnings.append(f"Skipped job '{name}': invalid directory path")
                 continue

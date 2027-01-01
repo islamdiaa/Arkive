@@ -268,65 +268,74 @@
       </div>
 
       <div class="bg-bg-surface border border-border rounded-lg p-4">
-        <div class="text-sm font-medium text-text mb-2">Flash Drive</div>
-        <div class="text-sm">
-          {#if run.flash_backed_up}
-            <span class="text-success">Archived</span>
-            {#if run.flash_size_bytes}<span class="text-text-secondary"> ({formatBytes(run.flash_size_bytes)})</span>{/if}
-          {:else}
-            <span class="text-text-secondary">Not refreshed in this run</span>
-          {/if}
-        </div>
+        {#if run.job_type === 'db_export'}
+          <div class="text-sm font-medium text-text mb-2">Local export</div>
+          <p class="text-sm text-text-secondary">{run.status === 'success' ? 'Published to the job’s ready directory.' : 'No new export published.'}</p>
+        {:else}
+          <div class="text-sm font-medium text-text mb-2">Flash Drive</div>
+          <div class="text-sm">
+            {#if run.flash_backed_up}
+              <span class="text-success">Archived</span>
+              {#if run.flash_size_bytes}<span class="text-text-secondary"> ({formatBytes(run.flash_size_bytes)})</span>{/if}
+            {:else}
+              <span class="text-text-secondary">Not refreshed in this run</span>
+            {/if}
+          </div>
+        {/if}
       </div>
-
-      <div class="bg-bg-surface border border-border rounded-lg p-4">
-        <div class="text-sm font-medium text-text mb-2">Storage Targets</div>
-        <div class="space-y-1 text-sm">
-          <div class="flex justify-between"><span class="text-text-secondary">Uploaded to</span><span class="text-text">{targetsOk} of {targets.length}</span></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Per-target results -->
-    <div class="bg-bg-surface border border-border rounded-lg p-6">
-      <h2 class="text-sm font-medium text-text mb-3">Targets</h2>
-      {#if targets.length === 0}
-        <p class="text-sm text-text-secondary">
-          {run.status === 'running' ? 'No uploads recorded yet.' : 'No uploads were recorded for this run.'}
-        </p>
-      {:else}
-        <div class="space-y-2">
-          {#each targets as t}
-            <div class="rounded-md border border-border-muted p-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <span class="text-sm font-medium text-text">{t.target_name || t.target_id}</span>
-                  {#if t.target_provider}<span class="ml-2 text-xs text-text-secondary">{t.target_provider}</span>{/if}
-                </div>
-                <div class="flex items-center gap-3 text-xs text-text-secondary">
-                  {#if t.upload_bytes != null}<span class="font-mono">{formatBytes(t.upload_bytes)} processed</span>{/if}
-                  {#if t.duration_seconds}<span class="font-mono">{formatDuration(t.duration_seconds)}</span>{/if}
-                  {#if t.snapshot_id}<span class="font-mono">snapshot {t.snapshot_id.slice(0, 8)}</span>{/if}
-                  <StatusBadge status={t.status} size="sm" />
-                </div>
-              </div>
-              {#if t.stats}
-                <dl class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-                  <div><dt class="text-xs text-text-secondary">Uploaded (stored size)</dt><dd class="text-text">{t.stats.data_added_packed != null ? formatBytes(t.stats.data_added_packed) : 'Unavailable'}</dd></div>
-                  <div><dt class="text-xs text-text-secondary">New files</dt><dd class="text-text">{t.stats.files_new ?? '—'}</dd></div>
-                  <div><dt class="text-xs text-text-secondary">Changed files</dt><dd class="text-text">{t.stats.files_changed ?? '—'}</dd></div>
-                  <div><dt class="text-xs text-text-secondary">Unchanged files</dt><dd class="text-text">{t.stats.files_unmodified ?? '—'}</dd></div>
-                </dl>
-                <p class="mt-2 text-xs text-text-secondary">Compared with restic's parent snapshot for this target. Stored size is new data after deduplication and compression, excluding transfer overhead.</p>
-              {/if}
-              {#if t.error}
-                <p class="mt-2 text-xs font-mono whitespace-pre-wrap wrap-break-word {t.status === 'success' ? 'text-text-secondary' : 'text-danger'}">{t.error}</p>
-              {/if}
-            </div>
-          {/each}
+      {#if run.job_type !== 'db_export'}
+        <div class="bg-bg-surface border border-border rounded-lg p-4">
+          <div class="text-sm font-medium text-text mb-2">Storage Targets</div>
+          <div class="space-y-1 text-sm">
+            <div class="flex justify-between"><span class="text-text-secondary">Uploaded to</span><span class="text-text">{targetsOk} of {targets.length}</span></div>
+          </div>
         </div>
       {/if}
     </div>
+
+    {#if run.job_type !== 'db_export'}
+      <!-- Per-target results -->
+      <div class="bg-bg-surface border border-border rounded-lg p-6">
+        <h2 class="text-sm font-medium text-text mb-3">Targets</h2>
+        {#if targets.length === 0}
+          <p class="text-sm text-text-secondary">
+            {run.status === 'running' ? 'No uploads recorded yet.' : 'No uploads were recorded for this run.'}
+          </p>
+        {:else}
+          <div class="space-y-2">
+            {#each targets as t}
+              <div class="rounded-md border border-border-muted p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <span class="text-sm font-medium text-text">{t.target_name || t.target_id}</span>
+                    {#if t.target_provider}<span class="ml-2 text-xs text-text-secondary">{t.target_provider}</span>{/if}
+                  </div>
+                  <div class="flex items-center gap-3 text-xs text-text-secondary">
+                    {#if t.upload_bytes != null}<span class="font-mono">{formatBytes(t.upload_bytes)} processed</span>{/if}
+                    {#if t.duration_seconds}<span class="font-mono">{formatDuration(t.duration_seconds)}</span>{/if}
+                    {#if t.snapshot_id}<span class="font-mono">snapshot {t.snapshot_id.slice(0, 8)}</span>{/if}
+                    <StatusBadge status={t.status} size="sm" />
+                  </div>
+                </div>
+                {#if t.stats}
+                  <dl class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                    <div><dt class="text-xs text-text-secondary">Uploaded (stored size)</dt><dd class="text-text">{t.stats.data_added_packed != null ? formatBytes(t.stats.data_added_packed) : 'Unavailable'}</dd></div>
+                    <div><dt class="text-xs text-text-secondary">New files</dt><dd class="text-text">{t.stats.files_new ?? '—'}</dd></div>
+                    <div><dt class="text-xs text-text-secondary">Changed files</dt><dd class="text-text">{t.stats.files_changed ?? '—'}</dd></div>
+                    <div><dt class="text-xs text-text-secondary">Unchanged files</dt><dd class="text-text">{t.stats.files_unmodified ?? '—'}</dd></div>
+                  </dl>
+                  <p class="mt-2 text-xs text-text-secondary">Compared with restic's parent snapshot for this target. Stored size is new data after deduplication and compression, excluding transfer overhead.</p>
+                {/if}
+                {#if t.error}
+                  <p class="mt-2 text-xs font-mono whitespace-pre-wrap wrap-break-word {t.status === 'success' ? 'text-text-secondary' : 'text-danger'}">{t.error}</p>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+    {/if}
 
     <!-- Per-database results -->
     <div class="bg-bg-surface border border-border rounded-lg p-6">

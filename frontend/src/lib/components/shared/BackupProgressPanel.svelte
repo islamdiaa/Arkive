@@ -289,7 +289,7 @@
       percent = 100;
       startAutoHide();
     } else {
-      errorMessage = status === 'failed'
+      errorMessage = jobType === 'db_export' ? 'Database export was not published.' : status === 'failed'
         ? 'Backup failed: no data reached any storage target.'
         : 'Backup finished, but some steps failed.';
       if (runId) loadRunDetails(runId, true);
@@ -345,7 +345,7 @@
   <div class="bg-bg-surface border border-border rounded-lg p-5 space-y-4" data-testid="backup-progress-panel" data-status={status}>
     <div class="flex items-center justify-between gap-3">
       <h3 class="font-semibold text-text text-sm">
-        Backup Progress
+        {jobType === 'db_export' ? 'Export Progress' : 'Backup Progress'}
         {#if jobType}
           <span class="ml-2 text-xs font-normal text-text-secondary">{jobTypeLabel(jobType)}</span>
         {/if}
@@ -420,7 +420,7 @@
     {/if}
 
     {#if status === 'success'}
-      <p class="text-xs text-text-secondary">Backup completed successfully. This panel will close in 10 seconds.</p>
+      <p class="text-xs text-text-secondary">{jobType === 'db_export' ? 'Local export ready.' : 'Backup completed successfully.'} This panel will close in 10 seconds.</p>
     {:else if status === 'partial' || status === 'failed'}
       <div>
         <p class="text-xs {status === 'failed' ? 'text-danger' : 'text-warning'}">{errorMessage}</p>

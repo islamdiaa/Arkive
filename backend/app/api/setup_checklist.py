@@ -106,14 +106,16 @@ async def _first_backup(db: aiosqlite.Connection) -> dict:
     try:
         cursor = await db.execute(
             """SELECT COALESCE(completed_at, started_at) FROM job_runs
-               WHERE status = 'success'
+               WHERE job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') AND status = 'success'
                ORDER BY started_at DESC LIMIT 1"""
         )
         row = await cursor.fetchone()
         if row:
             return _step("first_backup", DONE, completed_at=row[0])
 
-        cursor = await db.execute("SELECT 1 FROM job_runs WHERE status = 'running' LIMIT 1")
+        cursor = await db.execute(
+            "SELECT 1 FROM job_runs WHERE job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') AND status = 'running' LIMIT 1"
+        )
         if await cursor.fetchone():
             return _step("first_backup", RUNNING, "A backup is running now.")
 
@@ -121,11 +123,11 @@ async def _first_backup(db: aiosqlite.Connection) -> dict:
         # run's error_message names what was left out (a database, a folder).
         cursor = await db.execute(
             """SELECT status, error_message FROM job_runs
-               WHERE status IN ('partial', 'failed')
+               WHERE job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') AND status IN ('partial', 'failed')
                ORDER BY started_at DESC LIMIT 1"""
         )
         last = await cursor.fetchone()
-        cursor = await db.execute("SELECT 1 FROM backup_jobs LIMIT 1")
+        cursor = await db.execute("SELECT 1 FROM backup_jobs WHERE type != 'db_export' LIMIT 1")
         has_jobs = await cursor.fetchone() is not None
     except _DB_ERRORS:
         return _step("first_backup", TODO)

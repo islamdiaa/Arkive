@@ -71,8 +71,8 @@ logger = logging.getLogger("arkive.database_health")
 
 SHRINK_PERCENT_KEY = "dump_shrink_alert_percent"
 SHRINK_MIN_MB_KEY = "dump_shrink_min_mb"
-# JSON {db_key: ISO time}: dumps before that time are ignored for the size
-# baseline (set when the user accepts a database's new size).
+# Ordinary baselines use ISO times. Exports use the row ID so a retry in
+# the same second cannot bring pre-acceptance sizes back into the baseline.
 SIZE_BASELINES_KEY = "dump_size_baselines"
 
 BASELINE_DUMPS = 5
@@ -248,7 +248,7 @@ def shrink_message(label: str, check: ShrinkCheck) -> str:
     )
 
 
-async def read_size_baselines(db: aiosqlite.Connection) -> dict[str, str]:
+async def read_size_baselines(db: aiosqlite.Connection) -> dict[str, str | int]:
     raw = await get_setting(db, SIZE_BASELINES_KEY, "{}")
     try:
         data = json.loads(raw or "{}")
@@ -256,7 +256,7 @@ async def read_size_baselines(db: aiosqlite.Connection) -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+    return {k: v for k, v in data.items() if v and isinstance(v, int if k.startswith("export:") else str)}
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +326,12 @@ _HISTORY_GROUPS = (
 # The newest HISTORY_RECORDS of each kind, and the newest dump a snapshot holds.
 _HISTORY_SLICES = (
     ("jrd.status = 'success' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
+    # Partial runs keep no file path. Keep published sizes available even
+    # after a long series of retries with no known compression format.
+    (
+        ":export AND jrd.status = 'success' AND jrd.shrink_flagged IS NULL AND jrd.host_path IS NOT NULL",
+        HISTORY_RECORDS,
+    ),
     ("jrd.status = 'success' AND jrd.shrink_flagged = 1", HISTORY_RECORDS),
     ("jrd.status = 'failed' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
     ("jrd.status = 'skipped' AND jrd.shrink_flagged IS NULL", HISTORY_RECORDS),
@@ -338,9 +344,10 @@ _HISTORY_SLICES = (
     for flag in ("IS NULL", "= 1")
 )
 # Built from the constants above only; all values are bound parameters.
-_HISTORY_SQL = " UNION ".join(
+_HISTORY_SQL = " UNION ALL ".join(
     f"SELECT * FROM (SELECT {_HISTORY_COLUMNS} FROM job_run_databases jrd"  # nosec B608
     f" JOIN job_runs jr ON jr.id = jrd.run_id WHERE {group} AND {condition}"
+    " AND (jr.job_id IN (SELECT id FROM backup_jobs WHERE type = 'db_export')) = :export"
     f" AND (:exclude_run_id IS NULL OR jrd.run_id != :exclude_run_id) ORDER BY jrd.id DESC LIMIT {limit})"
     for group in _HISTORY_GROUPS
     for condition, limit in _HISTORY_SLICES
@@ -389,6 +396,7 @@ async def load_dump_history(
     keys: Iterable[str] | None = None,
     exclude_run_id: str | None = None,
     uploaded_by: str | None = None,
+    export: bool = False,
 ) -> dict[str, list[DumpRecord]]:
     """Dump records per database key, newest first.
 
@@ -416,6 +424,7 @@ async def load_dump_history(
                 "name": name,
                 "exclude_run_id": exclude_run_id,
                 "uploaded_by": uploaded_by,
+                "export": export,
             },
         )
         for row in await cursor.fetchall():
@@ -429,7 +438,7 @@ async def load_dump_history(
     return history
 
 
-def _previous_sizes(records: list[DumpRecord], fmt: str, since: str | None) -> list[int]:
+def _previous_sizes(records: list[DumpRecord], fmt: str, since: str | int | None) -> list[int]:
     """Baseline sizes: successful dumps in ``fmt``, newest first.
 
     Only dumps from ``since`` on (the accepted dump, when the user accepted a
@@ -437,14 +446,16 @@ def _previous_sizes(records: list[DumpRecord], fmt: str, since: str | None) -> l
     the accepted one itself; otherwise a lasting shrink would become its own
     baseline after a few runs and stop being reported.
     """
-    return [
-        r.size_bytes
-        for r in records
-        if r.status == "success"
-        and r.format == fmt
-        and (not since or r.dumped_at >= since)
-        and (not r.flagged or (bool(since) and r.dumped_at == since))
-    ]
+    sizes = []
+    for r in records:
+        if r.status != "success" or r.format != fmt:
+            continue
+        position = r.row_id if isinstance(since, int) else r.dumped_at
+        if since is not None and position < since:
+            continue
+        if not r.flagged or position == since:
+            sizes.append(r.size_bytes)
+    return sizes
 
 
 @dataclass
@@ -454,7 +465,9 @@ class SizeCheckResult:
     flagged: set[str] = field(default_factory=set)
 
 
-async def check_dump_sizes(db: aiosqlite.Connection, run_id: str, dump_results: list) -> SizeCheckResult:
+async def check_dump_sizes(
+    db: aiosqlite.Connection, run_id: str, dump_results: list, *, export: bool = False
+) -> SizeCheckResult:
     """Flag this run's database dumps that shrank sharply (run warnings).
 
     Errors propagate: the caller must not treat "could not check" as "fine".
@@ -480,11 +493,13 @@ async def check_dump_sizes(db: aiosqlite.Connection, run_id: str, dump_results: 
         ],
         keys={key for key, _ in keyed},
         exclude_run_id=run_id,
+        export=export,
     )
     baselines = await read_size_baselines(db)
 
     for key, result in keyed:
-        previous = _previous_sizes(by_key.get(key, []), dump_format(result.dump_path), baselines.get(key))
+        since = baselines.get(f"export:{key}" if export else key)
+        previous = _previous_sizes(by_key.get(key, []), dump_format(result.dump_path), since)
         check = detect_shrink(int(result.dump_size_bytes or 0), previous, policy)
         if check:
             label = f"{result.container_name}/{result.db_name}"
@@ -516,6 +531,7 @@ class _Known:
     entry: dict
     excluded: bool
     records: list[DumpRecord] = field(default_factory=list)
+    exports: list[DumpRecord] = field(default_factory=list)
     drills: list[dict] = field(default_factory=list)
 
 
@@ -619,8 +635,21 @@ def _skipped_while_unhealthy(error: str | None) -> bool:
     return bool(match) and match.group(1).lower() in _UNHEALTHY_CONTAINER_STATES
 
 
-def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_upload: str | None) -> dict:
-    records = known.records  # newest first
+def _show_export(records: list[DumpRecord], exports: list[DumpRecord], accepted: str | int | None) -> bool:
+    """Prefer repository history unless only exports succeeded or an export needs acceptance."""
+    if not exports:
+        return False
+    latest = next((r for r in exports if r.status == "success"), None)
+    if latest and latest.flagged and latest.row_id != accepted:
+        return True
+    return not records or (latest is not None and not any(r.status == "success" for r in records))
+
+
+def _health(known: _Known, policy: ShrinkPolicy, baselines: dict[str, str | int], latest_upload: str | None) -> dict:
+    export_key = f"export:{known.key}"
+    export = _show_export(known.records, known.exports, baselines.get(export_key))
+    records = known.exports if export else known.records
+    since = baselines.get(export_key if export else known.key)
     attempts = [r for r in records if r.status in ("success", "failed")]
     successes = [r for r in records if r.status == "success"]
     last_record = records[0] if records else None
@@ -631,22 +660,29 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
     checked = size_checked(known.entry["db_type"])
 
     baseline = shrink = None
-    if last_success and checked:
+    # Withheld exports have no published path, so the format and original
+    # percentage cannot be recovered. Keep the run's verdict until accepted.
+    withheld = bool(export and last_success and not last_success.dump_file)
+    flagged_export = bool(withheld and policy.enabled and last_success.flagged and last_success.row_id != since)
+    if last_success and checked and not withheld:
         previous = _previous_sizes(successes[1:], last_success.format, since)
         baseline = shrink_baseline(previous)
         shrink = detect_shrink(last_success.size_bytes, previous, policy)
 
     # Each point shows what its run decided; the newest successful dump is
     # judged again with the current settings and accepted size, like the card.
+    shrunk = shrink is not None or flagged_export
     trend = []
     for record in attempts[:TREND_POINTS]:
-        flagged = (shrink is not None) if record is last_success else record.flagged
+        flagged = shrunk if record is last_success else record.flagged
         trend.append(_point(record, flagged))
     trend.reverse()  # oldest first, for charts
 
     restorable_as_of = None
     if latest_upload:
-        restorable_as_of = next((r.dumped_at for r in successes if r.dumped_at <= latest_upload), None)
+        restorable_as_of = next(
+            (r.dumped_at for r in known.records if r.status == "success" and r.dumped_at <= latest_upload), None
+        )
 
     last_drill = _last_drill(known.drills)
     # issues: something is wrong (status "warning" at least); notes: context.
@@ -668,6 +704,10 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
             (issues if _skipped_while_unhealthy(last_record.error) else notes).append(skipped)
         if not checked and policy.enabled:
             notes.append("Dump size is not checked for shrinking: Redis dumps are cache and queue snapshots")
+        if flagged_export:
+            issues.append(
+                "Database export withheld because the dump shrank. Check the database before accepting its size."
+            )
         if shrink:
             issues.append(
                 f"Latest dump is {shrink.drop_percent}% smaller than its recent median "
@@ -676,7 +716,7 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
         if last_drill and last_drill["status"] == "failed":
             issues.append("Last restore drill failed")
         # A run that is still going uploads after it dumps.
-        if last_success and last_success.run_status != "running":
+        if not export and last_success and last_success.run_status != "running":
             if restorable_as_of is None:
                 issues.append("No snapshot holds a successful dump yet")
             elif restorable_as_of < last_success.dumped_at:
@@ -711,8 +751,8 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
         "size_bytes": last_success.size_bytes if last_success else None,
         "integrity_check": last_success.integrity_check if last_success else None,
         "baseline_bytes": baseline,
-        "size_change_percent": _change_percent(successes),
-        "shrunk": shrink is not None,
+        "size_change_percent": None if withheld else _change_percent(successes),
+        "shrunk": shrunk,
         "shrink_percent": shrink.drop_percent if shrink else None,
         "trend": trend,
         "last_drill": last_drill,
@@ -746,6 +786,9 @@ async def database_health(db: aiosqlite.Connection) -> dict:
     if known:
         for key, records in (await load_dump_history(db, identities, uploaded_by=latest_upload)).items():
             known[key].records = records
+        if await db.execute_fetchall("SELECT 1 FROM backup_jobs WHERE type = 'db_export' LIMIT 1"):
+            for key, records in (await load_dump_history(db, identities, export=True)).items():
+                known[key].exports = records
         for drill in await _drill_results(db):
             key = matcher.match(
                 dump_file_key(drill["dump_file"]),
@@ -756,7 +799,7 @@ async def database_health(db: aiosqlite.Connection) -> dict:
 
     policy = await read_shrink_policy(db)
     baselines = await read_size_baselines(db)
-    items = [_health(k, policy, baselines.get(key), latest_upload) for key, k in known.items()]
+    items = [_health(k, policy, baselines, latest_upload) for k in known.values()]
 
     summary = {"ok": 0, "warning": 0, "failed": 0, "never_dumped": 0, "excluded": 0}
     for item in items:
@@ -772,7 +815,11 @@ async def database_health(db: aiosqlite.Connection) -> dict:
     }
 
 
-async def accept_current_size(db: aiosqlite.Connection, key: str) -> dict | None:
+class StaleDumpError(Exception):
+    """The displayed dump is no longer the one awaiting acceptance."""
+
+
+async def accept_current_size(db: aiosqlite.Connection, key: str, run_id: str | None = None) -> dict | None:
     """Make a database's newest successful dump the start of its size baseline.
 
     Returns the database (container_name, db_type, db_name, host_path) and
@@ -785,15 +832,20 @@ async def accept_current_size(db: aiosqlite.Connection, key: str) -> dict | None
     if key not in known_keys:
         return None
     target = next(e for e in entries if identity(e) == key)
-    history = await load_dump_history(
-        db,
-        [(identity(e), legacy_identity(e["container_name"], e["db_type"], e["db_name"])) for e in entries],
-        keys={key},
-    )
-    latest = next((r for r in history[key] if r.status == "success"), None)
+    identities = [(identity(e), legacy_identity(e["container_name"], e["db_type"], e["db_name"])) for e in entries]
+    records = (await load_dump_history(db, identities, keys={key}))[key]
+    exports = (await load_dump_history(db, identities, keys={key}, export=True))[key]
+    baselines = {k: v for k, v in (await read_size_baselines(db)).items() if k.removeprefix("export:") in known_keys}
+    export_key = f"export:{key}"
+    export = _show_export(records, exports, baselines.get(export_key))
+    latest = next((r for r in (exports if export else records) if r.status == "success"), None)
     if latest is None:
         return None
-    baselines = {k: v for k, v in (await read_size_baselines(db)).items() if k in known_keys}
-    baselines[key] = latest.dumped_at
+    if run_id is not None and run_id != latest.run_id:
+        raise StaleDumpError
+    if export:
+        baselines[export_key] = latest.row_id
+    else:
+        baselines[key] = latest.dumped_at
     await set_setting(db, SIZE_BASELINES_KEY, json.dumps(baselines, sort_keys=True))
     return {**target, "accepted_from": latest.dumped_at}

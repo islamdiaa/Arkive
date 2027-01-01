@@ -185,6 +185,7 @@ def backup_list(ctx):
 
         def _human(d):
             jobs = d.get("items", d.get("jobs", []))
+            jobs = [job for job in jobs if job.get("type") != "db_export"]
             if not jobs:
                 click.echo("No backup jobs configured.")
                 return
@@ -201,11 +202,12 @@ def _backup_run(ctx, job_id):
     client = _get_client(ctx.obj["api_key"], ctx.obj["url"])
     try:
         if not job_id:
-            # Get first job
+            # Get first job. A database export uploads nothing, so it is never
+            # started in place of a backup.
             r = client.get("/api/jobs")
             r.raise_for_status()
             resp = r.json()
-            jobs = resp.get("items", resp.get("jobs", []))
+            jobs = [j for j in resp.get("items", resp.get("jobs", [])) if j.get("type") != "db_export"]
             if not jobs:
                 if ctx.obj.get("json_mode"):
                     click.echo(json.dumps({"error": "No backup jobs configured"}))

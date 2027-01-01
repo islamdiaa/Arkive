@@ -39,6 +39,13 @@ _background_tasks: set[asyncio.Task] = set()
 # ---------------------------------------------------------------------------
 
 
+def _validate_export(body: BackupJobCreate | BackupJobUpdate) -> None:
+    if body.targets or body.directories or body.exclude_patterns:
+        raise HTTPException(422, "Database exports do not accept storage targets, directories or file exclusions")
+    if body.include_databases is False or ("include_flash" in body.model_fields_set and body.include_flash):
+        raise HTTPException(422, "Database exports require databases and cannot include flash backups")
+
+
 def _row_to_job(row: aiosqlite.Row) -> dict:
     """Convert a backup_jobs Row to a dict with parsed JSON fields."""
     d = dict(row)
@@ -64,6 +71,13 @@ async def _enrich_job(db: aiosqlite.Connection, job: dict) -> dict:
     job["last_run"] = (
         {"started_at": last_run_row["started_at"], "status": last_run_row["status"]} if last_run_row else None
     )
+
+    if job["type"] == "db_export":
+        job["export_path"] = str(get_config().config_dir / "exports" / job["id"] / "ready")
+        cursor = await db.execute(
+            "SELECT MAX(completed_at) FROM job_runs WHERE job_id = ? AND status = 'success'", (job["id"],)
+        )
+        job["last_export_at"] = (await cursor.fetchone())[0]
 
     next_run = None
     if job.get("schedule") and job.get("enabled"):
@@ -322,12 +336,16 @@ async def create_job(
     event_bus=Depends(get_event_bus),
 ):
     """Create a new backup job."""
-    valid_types = {"full", "db_dump", "flash"}
+    valid_types = {"full", "db_dump", "db_export", "flash"}
     if body.type not in valid_types:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid job type. Must be one of: {', '.join(valid_types)}",
         )
+
+    if body.type == "db_export":
+        _validate_export(body)
+        body.include_flash = False
 
     # Validate directory paths — reject paths starting with '-' to prevent CLI injection
     for path in body.directories:
@@ -432,6 +450,8 @@ async def update_job(
         raise HTTPException(status_code=404, detail="Job not found")
 
     # Validate directory paths — reject paths starting with '-' to prevent CLI injection
+    if row["type"] == "db_export":
+        _validate_export(body)
     if body.directories is not None:
         for path in body.directories:
             if path.startswith("-"):
@@ -565,6 +585,9 @@ async def delete_job(
         await event_bus.publish("job.deleted", {"job_id": job_id, "name": job_name})
 
     logger.info("Deleted backup job: %s (%s)", job_id, job_name)
+    if job["type"] == "db_export":
+        root = get_config().config_dir / "exports" / job_id
+        return {"message": f"Export job deleted. Unencrypted dumps remain in {root}/."}
     return {"message": "Backup job deleted."}
 
 

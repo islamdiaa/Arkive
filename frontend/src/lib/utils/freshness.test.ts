@@ -46,6 +46,14 @@ describe('relativeAge', () => {
 });
 
 describe('formatStaleJobLine', () => {
+	it('distinguishes a local export from a backup', () => {
+		const line = formatStaleJobLine(
+			{ job_id: 'e1', job_type: 'db_export', job_name: 'Local', last_good_at: null, threshold_hours: 15, overdue_hours: 1 },
+			NOW,
+		);
+		expect(line).toContain('last good export');
+	});
+
 	it('describes the last good backup and the expected window', () => {
 		const line = formatStaleJobLine(
 			{ job_id: 'a1', job_name: 'DB Dumps', last_good_at: '2026-10-20T18:00:05Z', threshold_hours: 15, overdue_hours: 21.5 },

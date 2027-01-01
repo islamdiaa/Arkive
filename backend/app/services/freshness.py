@@ -25,7 +25,7 @@ from app.utils.cron import schedule_problem
 logger = logging.getLogger("arkive.freshness")
 
 # Job types whose runs dump databases (mirrors orchestrator.DATABASE_JOB_TYPES).
-DATABASE_JOB_TYPES = {"full", "db_dump", "custom"}
+DATABASE_JOB_TYPES = {"full", "db_dump", "db_export", "custom"}
 
 # Allowed lateness on top of the longest gap between scheduled runs.
 GRACE_MIN_HOURS = 2.0
@@ -195,6 +195,7 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
         entry = {
             "job_id": job_id,
             "job_name": name,
+            "job_type": job_type,
             "schedule": schedule,
             "last_good_at": last_good_at,
             "last_status": last_status,
@@ -210,6 +211,7 @@ async def evaluate_freshness(db: aiosqlite.Connection, now: datetime | None = No
                 {
                     "job_id": job_id,
                     "job_name": name,
+                    "job_type": job_type,
                     "last_good_at": last_good_at,
                     "threshold_hours": threshold,
                     "overdue_hours": round(age_hours - threshold, 2) if overdue else None,
@@ -238,11 +240,10 @@ def describe_stale_job(job: dict) -> str:
         )
     threshold = job.get("threshold_hours")
     window = f"{threshold:g} h" if isinstance(threshold, (int, float)) else "its schedule"
+    artifact = "export" if job.get("job_type") == "db_export" else "backup"
     if job.get("last_good_at"):
-        return (
-            f"{job['job_name']} has not produced a good backup since {job['last_good_at']} (expected within {window})."
-        )
-    return f"{job['job_name']} has never produced a good backup (expected within {window})."
+        return f"{job['job_name']} has not produced a good {artifact} since {job['last_good_at']} (expected within {window})."
+    return f"{job['job_name']} has never produced a good {artifact} (expected within {window})."
 
 
 HEARTBEAT_TIMEOUT_SECONDS = 10

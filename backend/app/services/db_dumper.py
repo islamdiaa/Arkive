@@ -437,7 +437,7 @@ def _empty_manifest() -> dict:
     return {"version": DUMP_MANIFEST_VERSION, "generated_at": None, "arkive_version": None, "dumps": []}
 
 
-def read_dump_manifest(dump_dir) -> dict:
+def read_dump_manifest(dump_dir, *, strict: bool = False) -> dict:
     """Return the dump manifest of ``dump_dir``.
 
     A missing or unreadable manifest yields an empty one (``dumps == []``).
@@ -456,7 +456,10 @@ def read_dump_manifest(dump_dir) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("dumps"), list):
         logger.warning("Ignoring malformed dump manifest %s", path)
         return _empty_manifest()
-    data["dumps"] = [e for e in data["dumps"] if isinstance(e, dict) and isinstance(e.get("file"), str)]
+    entries = [e for e in data["dumps"] if isinstance(e, dict) and isinstance(e.get("file"), str)]
+    if strict and len(entries) != len(data["dumps"]):
+        return _empty_manifest()
+    data["dumps"] = entries
     return data
 
 

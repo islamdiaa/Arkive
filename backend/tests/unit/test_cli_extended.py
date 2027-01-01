@@ -237,3 +237,34 @@ def test_config_export_json_mode(runner):
     data = json.loads(result.output)
     assert "yaml" in data
     assert "keep_daily" in data["yaml"]
+
+
+# ---------------------------------------------------------------------------
+# backup --now
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "jobs, started",
+    [
+        ([{"id": "exp", "type": "db_export"}, {"id": "full", "type": "full"}], "full"),
+        ([{"id": "exp", "type": "db_export"}], None),
+    ],
+)
+def test_backup_now_never_starts_an_export_instead(runner, jobs, started):
+    """The API lists the newest job first; an export must not pass for a backup."""
+    http = MagicMock()
+    http.get.return_value.json.return_value = {"items": jobs}
+    http.post.return_value.status_code = 202
+    http.post.return_value.json.return_value = {"status": "running", "run_id": "r1"}
+
+    with patch("app.cli._get_client", return_value=http):
+        result = runner.invoke(cli, ["backup", "--now"])
+
+    if started:
+        assert result.exit_code == 0, result.output
+        http.post.assert_called_once_with(f"/api/jobs/{started}/run")
+    else:
+        assert result.exit_code == 1
+        assert "No backup jobs configured" in result.output
+        http.post.assert_not_called()

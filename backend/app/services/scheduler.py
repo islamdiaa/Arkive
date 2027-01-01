@@ -264,7 +264,11 @@ class ArkiveScheduler:
             if self.notifier:
                 try:
                     await self.notifier.send(
-                        "backup.stale", "Backups Overdue", message, severity="error", job_id=job["job_id"]
+                        "backup.stale",
+                        "Database Export Overdue" if job.get("job_type") == "db_export" else "Backups Overdue",
+                        message,
+                        severity="error",
+                        job_id=job["job_id"],
                     )
                 except Exception as e:
                     logger.warning("Failed to send stale backup notification: %s", e)
@@ -273,11 +277,13 @@ class ArkiveScheduler:
             if job_id in stale_ids:
                 continue
             del self._stale_alerted[job_id]
-            name = next((j["job_name"] for j in freshness["jobs"] if j["job_id"] == job_id), job_id)
+            job = next((j for j in freshness["jobs"] if j["job_id"] == job_id), {})
+            name = job.get("job_name", job_id)
+            artifact = "exports" if job.get("job_type") == "db_export" else "backups"
             try:
                 async with aiosqlite.connect(self.config.db_path) as db:
                     await log_activity(
-                        db, "backup", "fresh", f"{name} is producing good backups again", {"job_id": job_id}
+                        db, "backup", "fresh", f"{name} is producing good {artifact} again", {"job_id": job_id}
                     )
             except Exception as e:
                 logger.warning("Could not record backup recovery activity: %s", e)

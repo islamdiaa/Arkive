@@ -201,6 +201,29 @@ async function mockDirectoriesRoutes(page: Page) {
 // Tests
 // ---------------------------------------------------------------------------
 
+test('deleting an export warns about unencrypted files only for that job', async ({ page }) => {
+  await mockSetupComplete(page);
+  const jobs = [
+    { id: 'exp', type: 'db_export', name: 'Exports', export_path: '/data/exports/exp/ready' },
+    { id: 'full', type: 'full', name: 'Regular' },
+  ].map(job => ({ ...job, enabled: true, schedule: '0 6 * * *' }));
+  await page.route('**/api/jobs', route => route.fulfill({ json: { items: jobs } }));
+  const message = 'Export job deleted. Unencrypted dumps remain in /data/exports/exp/.';
+  await page.route('**/api/jobs/exp', route => route.fulfill({ json: { message } }));
+  await page.goto('/settings/jobs');
+  const open = (name: string) => page.getByRole('button', { name: 'Delete ' + name, exact: true }).click();
+  await open('Exports');
+  await expect(page.getByText(/unencrypted.*\/data\/exports\/exp/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await open('Regular');
+  await expect(page.getByText(/unencrypted/i)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await open('Exports');
+  await page.getByPlaceholder('DELETE').fill('DELETE');
+  await page.getByRole('button', { name: 'Delete Job', exact: true }).click();
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+});
+
 test.describe('Settings — General', () => {
   test.beforeEach(async ({ page }) => {
     await mockSettingsRoutes(page);

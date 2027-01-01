@@ -53,3 +53,10 @@ describe('phasesForJobType', () => {
 		expect(phaseIndexIn(dbPhases, 'mystery')).toBe(dbPhases.length - 1);
 	});
 });
+
+it('never selects a local export as an implicit backup', () => {
+	const exp = { id: 'exp', type: 'db_export' };
+	expect(pickPrimaryJob([exp])).toBeNull();
+	expect(pickPrimaryJob([exp, {id:'db',type:'db_dump'}])?.id).toBe('db');
+	expect(phasesForJobType('db_export').map(p => p.key)).toEqual(['discovering', 'dumping_databases']);
+});
