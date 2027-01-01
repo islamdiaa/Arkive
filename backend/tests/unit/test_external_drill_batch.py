@@ -182,7 +182,8 @@ async def test_cancellation_stops_second_copy_and_releases_claim(batch, monkeypa
     assert not list(rd.scratch_root().iterdir())
 
 
-async def test_first_copy_database_failure_is_retested_even_when_mirror_passed(batch, monkeypatch):
+@pytest.mark.parametrize("failed", ["one", "two"])
+async def test_database_failure_identifies_the_right_copy_and_is_retested(batch, monkeypatch, failed):
     from app.services.database_health import _drill_results, _last_drill
 
     engine, state, reader = batch
@@ -190,14 +191,17 @@ async def test_first_copy_database_failure_is_retested_even_when_mirror_passed(b
 
     async def broken(self, snapshot, names, directory):
         await restore(self, snapshot, names, directory)
-        if self.key == "one":
+        if self.key == failed:
             (directory / names[0]).write_bytes(b"broken")
         return directory
 
     monkeypatch.setattr(reader, "restore_files", broken)
     assert (await engine.run_drill())["status"] == "failed"
     async with aiosqlite.connect(engine.config.db_path) as db:
-        assert _last_drill(await _drill_results(db))["status"] == "failed"
+        drill = _last_drill(await _drill_results(db, limit=1))
+        assert drill["status"] == "failed"
+        assert drill["snapshot_id"] == failed
+        assert "not a valid SQLite database" in drill["detail"]
     monkeypatch.setattr(reader, "restore_files", restore)
     assert (await engine.run_drill())["status"] == "passed"
     assert state.reads[-2:] == [("one", ["a.db"]), ("two", ["a.db"])]
