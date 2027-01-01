@@ -2,13 +2,34 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import aiosqlite
 
+from app.utils.directory_excludes import filter_explicit_sources, normalize_directory_patterns
+
 
 def _normalize_path(path: str) -> str:
     return path.rstrip("/") or path
+
+
+def _excluded_directories(directories: list[tuple[str, str]]) -> list[str]:
+    """Watched directories that another one's exclusions keep out of every backup."""
+    rules = []
+    for path, raw_patterns in directories:
+        try:
+            rules.append((path, normalize_directory_patterns(json.loads(raw_patterns))))
+        except (ValueError, TypeError):
+            continue  # a backup ignores an invalid list too
+    excluded = []
+    for path, _raw_patterns in directories:
+        try:
+            if not filter_explicit_sources([path], rules):
+                excluded.append(path)
+        except ValueError:
+            continue
+    return excluded
 
 
 async def evaluate_backup_coverage(
@@ -26,15 +47,19 @@ async def evaluate_backup_coverage(
     warnings: list[str] = []
     recommended_directories: list[str] = []
     protected_directories: list[str] = []
+    excluded_directories: list[str] = []
     latest_directory_change: str | None = None
 
     try:
-        cursor = await db.execute("SELECT path, created_at FROM watched_directories WHERE enabled = 1 ORDER BY path")
+        cursor = await db.execute(
+            "SELECT path, created_at, exclude_patterns FROM watched_directories WHERE enabled = 1 ORDER BY path"
+        )
         rows = await cursor.fetchall()
+        excluded_directories = _excluded_directories([(row[0], row[2]) for row in rows if row[0]])
         for row in rows:
             path = row["path"] if isinstance(row, aiosqlite.Row) else row[0]
             created_at = row["created_at"] if isinstance(row, aiosqlite.Row) else row[1]
-            if path:
+            if path and path not in excluded_directories:
                 protected_directories.append(_normalize_path(path))
             if created_at and (latest_directory_change is None or created_at > latest_directory_change):
                 latest_directory_change = created_at
@@ -88,11 +113,15 @@ async def evaluate_backup_coverage(
     except (sqlite3.OperationalError, aiosqlite.OperationalError):
         flash_protected = False
 
-    if not protected_directories:
+    for path in excluded_directories:
+        warnings.append(f"{path} is not backed up: another watched directory's exclusions cover it.")
+    if not protected_directories and not excluded_directories:
         warnings.append("No watched directories are configured. Only dump artifacts are protected.")
 
     if platform == "unraid":
-        if not appdata_configured:
+        if appdata_path in excluded_directories:
+            pass  # named above; adding the directory again would not help
+        elif not appdata_configured:
             warnings.append(
                 "Unraid appdata is not protected. Add /mnt/user/appdata for full container restore coverage."
             )

@@ -42,7 +42,7 @@ To explore the interface with sample data before you configure anything, open an
 - **Automatic discovery.** Finds database containers by image, scans app bind mounts for SQLite files, and ships profiles for common apps (Immich, Paperless-ngx, Vaultwarden, Plex, Authelia, Sonarr/Radarr, …).
 - **Application-consistent dumps.** PostgreSQL (every database in the cluster, plus roles), MariaDB/MySQL, MongoDB, SQLite and Redis. Truncated or corrupt dumps are detected and never replace the last good one.
 - **Encrypted, deduplicated snapshots.** Powered by [restic](https://restic.net/). Each snapshot holds the database dumps, the Unraid flash config and your watched directories, so any one snapshot is a complete restore point.
-- **Storage targets.** Local disk, Backblaze B2, S3-compatible storage (AWS, MinIO, …), Wasabi, SFTP, Google Drive and Dropbox, via [rclone](https://rclone.org/). Use several at once.
+- **Storage targets.** Local disk, Backblaze B2, S3-compatible storage (AWS, MinIO, …), Wasabi, SFTP, Google Drive, Dropbox and existing rclone remotes (including pCloud), via [rclone](https://rclone.org/). Use several at once.
 - **Schedules and retention.** Cron schedules (no system cron needed), keep-daily/weekly/monthly retention, and weekly pruning. A job that fires while another backup runs waits for it.
 
 **Knowing it works**
@@ -149,7 +149,7 @@ The browser may then ask for the admin API key once, to create a session.
 
 Pull the new image and recreate the container with the same `/config` volume (`docker compose pull && docker compose up -d`). Database migrations run automatically on start.
 
-`latest` is the newest release; pin a version tag (`islamdiaa/arkive:0.7.7`) to upgrade on your own schedule. The `main` tag is built from every commit to `main` and is not a release. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+`latest` is the newest release; pin a version tag (`islamdiaa/arkive:0.7.8`) to upgrade on your own schedule. The `main` tag is built from every commit to `main` and is not a release. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -191,7 +191,8 @@ SQL dumps must end with the tool's completion trailer, or they count as failed. 
 | `ARKIVE_TRUSTED_PROXIES` | (none) | Comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is trusted |
 | `ARKIVE_CORS_ORIGINS` | localhost dev origins | Comma-separated extra origins allowed to call the API |
 | `ARKIVE_ALLOW_NEW_KEYFILE` | `0` | Start even if `/config/.keyfile` is missing or doesn't match the database (see below) |
-| `ARKIVE_DEV_MODE` | `0` | Development only: skip the Docker socket and binary checks |
+| `DOCKER_HOST` | (unset) | Docker endpoint, e.g. `tcp://socket-proxy:2375` or an alternative Unix socket |
+| `ARKIVE_DEV_MODE` | `0` | Development only: skip the Docker endpoint and binary checks |
 
 ### Volumes
 
@@ -209,6 +210,23 @@ Arkive only writes to `/config`, `/cache` and local target paths. Restores alway
 A local target must be a path mapped to the host. Arkive refuses targets inside the container's own filesystem or an anonymous volume, because those are deleted when the container is re-created.
 
 On Unraid, run as `root`. The flash config and some app-owned SQLite files aren't readable by other users, and backups will be `partial` without root.
+
+### Docker socket proxy
+
+To use a Docker socket proxy instead of mounting the default socket into Arkive,
+set `DOCKER_HOST=tcp://socket-proxy:2375` and connect Arkive to the proxy's private
+Docker network. Do not publish the proxy port to the host or the internet.
+Docker discovery needs read access to container metadata, daemon info and API
+version endpoints. Database dumps that use Docker exec and guided database
+restores also need the corresponding write endpoints; a read-only proxy does
+not support these operations. Grant only the API permissions you need.
+
+The endpoint configured through `DOCKER_HOST` must refer to the Docker daemon
+running on the same host as Arkive. Arkive discovers bind-mount paths through
+the Docker API and accesses them from within its own container. Docker daemons
+on other servers are not supported.
+
+Host data paths still need to be mounted into Arkive for filesystem backups.
 
 ### Encryption key and recovery kit
 

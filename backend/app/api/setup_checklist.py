@@ -16,7 +16,8 @@ never from a flag the UI sets:
   Redis and MongoDB, or the last drill found no dump it could test), the
   latest backup verification whose random-file restore test actually ran
   counts instead.
-- ``offsite_target``: an enabled, non-local storage target exists. A local
+- ``offsite_target``: an enabled, non-local storage target exists (including named rclone
+  remotes with a known hosted backend). A local
   target never counts, even when its path happens to be a network mount:
   Arkive can't tell that apart from a disk in this server.
 - ``notifications``: an enabled notification channel exists.
@@ -39,9 +40,10 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.status import recovery_kit_confirmed
 from app.core.activity import log_activity
-from app.core.dependencies import get_db, require_auth
+from app.core.dependencies import get_config, get_db, require_auth
 from app.services.db_exclusions import excluded_identities
 from app.services.db_exclusions import identity as db_identity
+from app.services.offsite import cloud_remote_names, is_cloud_remote
 from app.services.restore_drill import DRILLABLE_TYPES, NOTHING_TO_DRILL
 from app.services.settings_store import get_setting, set_setting
 from app.utils.redact import redact_credentials
@@ -273,16 +275,25 @@ async def _restore_test_by_verification(db: aiosqlite.Connection) -> dict:
 
 async def _offsite_target(db: aiosqlite.Connection) -> dict:
     try:
-        cursor = await db.execute("SELECT name, type, enabled FROM storage_targets ORDER BY created_at")
+        cursor = await db.execute("SELECT name, type, enabled, config FROM storage_targets ORDER BY created_at")
         targets = await cursor.fetchall()
     except _DB_ERRORS:
         return _step("offsite_target", TODO)
-    offsite = [t for t in targets if t[1] != "local"]
+    config = get_config()
+    cloud_names = cloud_remote_names(config.rclone_config) if any(t[1] == "rclone" for t in targets) else set()
+    offsite = [
+        t
+        for t in targets
+        if t[1] not in ("local", "rclone")
+        or (t[1] == "rclone" and is_cloud_remote(t[3], config.config_dir, cloud_names))
+    ]
     enabled = [t for t in offsite if t[2]]
     if enabled:
         return _step("offsite_target", DONE, _names(enabled))
     if offsite:
         return _step("offsite_target", TODO, f"Disabled: {_names(offsite)}")
+    if any(t[1] == "rclone" for t in targets):
+        return _step("offsite_target", TODO, "Verify the physical location of the configured rclone remote.")
     if targets:
         return _step("offsite_target", TODO, f"Only local targets are configured: {_names(targets)}")
     return _step("offsite_target", TODO)

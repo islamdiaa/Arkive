@@ -10,9 +10,27 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Added
-
 - Choose Database exports only during setup to schedule local exports without a storage target or watched directories.
 - Database Export jobs publish validated local dumps and a manifest for external backup tools, without uploading to a repository.
+- Honor `DOCKER_HOST` during startup and Docker client initialization, allowing socket proxies and alternative Unix sockets without the default socket mount.
+- Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
+- Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning. A remote that stores its data inside the Arkive container is refused, because backups there are lost at the next update.
+
+### Fixed
+- Apply watched-directory exclusions to file backups. Clear exact legacy suggested exclusion sets on upgrade and stop suggesting `*.log`; invalid saved patterns produce a partial run with a warning instead of preventing uploads. Version 1 configuration imports receive the same cleanup; invalid imported filters are preserved with a warning, and a value that is not a list of strings is left out with a warning. Explicit backup sources excluded by a watched directory are named in a partial run. The coverage card no longer counts a watched directory as protected when another one's exclusions cover it.
+- Leave an `rclone.conf` that is encrypted with a configuration password alone. Adding a cloud target used to make the whole file unreadable.
+
+## [0.7.8] - 2026-12-30
+
+Arkive 0.7.8 backs up Plex's library database again. 0.7.7 left it out of every backup.
+
+Upgrade by recreating the container with the same `/config` volume. There is no database migration. Upgrading was tested from 0.2.4, 0.7.6 and 0.7.7.
+- If you have Plex and ran 0.7.7, start a backup after the upgrade. The runs on 0.7.7 ended **partial** and have no new copy of the library database. The last copy from before 0.7.7 was kept.
+- A dump can now fail because of a damaged table that earlier versions could not see. The run then names the database and what SQLite reports.
+
+### Fixed
+- Plex's library database is backed up again. Since 0.7.7 the dump failed with `unknown tokenizer: collating` and the run ended **partial**, because the newer SQLite in the image also checks full-text tables and does not have Plex's tokenizer. The same happened to other databases with a full-text table that Arkive's SQLite cannot open, and to healthy ones with a contentless FTS4 table or a full-text index that is out of step with its table. Such a copy is kept again.
+- When Arkive's SQLite cannot check a whole database, it now checks the tables one by one. A damaged table fails the dump. Before, a damaged copy could be kept with its integrity shown as skipped.
 
 ## [0.7.7] - 2026-12-28
 
@@ -404,7 +422,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.8...HEAD
+[0.7.8]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/islamdiaa/Arkive/compare/v0.7.4...v0.7.5

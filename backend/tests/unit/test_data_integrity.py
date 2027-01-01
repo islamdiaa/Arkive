@@ -895,6 +895,136 @@ class TestOrchestratorFailureHandling:
         assert watched_id not in captured_paths["paths"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("selection", ["job", "watched", "both", "neither"])
+    async def test_watched_directory_exclusions_are_passed_to_every_target(self, db_path, mock_config, selection):
+        parent = mock_config.config_dir / "apps"
+        app_a = parent / "app-a"
+        app_b = parent / "app-b"
+        nested = app_a / "photos" / "cache"
+        for path in (nested, app_b):
+            path.mkdir(parents=True)
+        async with aiosqlite.connect(db_path) as db:
+            await db.execute(
+                "UPDATE backup_jobs SET directories = ?, exclude_patterns = ? WHERE id = 'job-1'",
+                (
+                    json.dumps([str(parent), "a"] + ([str(nested)] if selection in {"job", "both"} else [])),
+                    json.dumps(["*.tmp"]),
+                ),
+            )
+            await db.executemany(
+                "INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled) VALUES (?, ?, ?, ?, ?)",
+                [
+                    ("a", str(app_a), "A", json.dumps(["cache/", "*.log"]), 1),
+                    ("b", str(app_b), "B", "[]", 1),
+                    ("disabled", str(parent), "Disabled", json.dumps(["*.txt"]), 0),
+                ],
+            )
+            if selection in {"watched", "both"}:
+                await db.execute(
+                    "INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled) VALUES (?, ?, ?, ?, 1)",
+                    ("nested", str(nested), "Nested", "[]"),
+                )
+            await db.execute(
+                "INSERT INTO storage_targets (id, name, type, enabled, config) VALUES ('target-2', 'Second', 'local', 1, '{}')"
+            )
+            await db.commit()
+
+        with patch("app.services.orchestrator.decrypt_config", return_value={}):
+            orchestrator = make_orchestrator(mock_config)
+            orchestrator._self_backup = AsyncMock()
+            orchestrator._internal_excludes = AsyncMock(return_value=["/internal/repo"])
+            result = await orchestrator.run_backup("job-1", trigger="manual", skip_databases=True, skip_flash=True)
+
+        expected = "success" if selection == "neither" else "partial"
+        assert result["status"] == expected
+        async with aiosqlite.connect(db_path) as db:
+            cursor = await db.execute("SELECT status, error_message FROM job_runs WHERE id = ?", (result["run_id"],))
+            status, message = await cursor.fetchone()
+            assert status == expected
+            if expected == "partial":
+                assert str(nested) in message
+                assert message.count("is excluded by a watched directory") == 1
+            else:
+                assert message is None
+        assert orchestrator.backup_engine.backup.await_count == 2
+        for call in orchestrator.backup_engine.backup.await_args_list:
+            _, paths, excludes, _ = call.args
+            assert str(parent) in paths
+            assert str(nested) not in paths
+            assert str(app_b) in paths
+            assert excludes[0] == "*.tmp"
+            assert excludes[-1] == "/internal/repo"
+            assert set(excludes) == {"*.tmp", f"{app_a}/**/cache", f"{app_a}/**/*.log", "/internal/repo"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stored_patterns",
+        ['["/etc"]', '["[Cc]ache"]', '["cache/", "../outside"]', '"cache/"', "[1]", "null", "not json"],
+    )
+    async def test_invalid_stored_directory_exclusion_backs_up_full_directory(
+        self, db_path, mock_config, stored_patterns
+    ):
+        app_a = mock_config.config_dir / "app-a"
+        app_b = mock_config.config_dir / "app-b"
+        (app_a / "cache").mkdir(parents=True)
+        app_b.mkdir()
+        async with aiosqlite.connect(db_path) as db:
+            await db.executemany(
+                "INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled) VALUES (?, ?, ?, ?, 1)",
+                [("a", str(app_a), "A", stored_patterns), ("b", str(app_b), "B", '["cache/"]')],
+            )
+            await db.execute(
+                "UPDATE backup_jobs SET directories = ? WHERE id = 'job-1'", (json.dumps([str(app_a / "cache")]),)
+            )
+            await db.commit()
+        with patch("app.services.orchestrator.decrypt_config", return_value={}):
+            orchestrator = make_orchestrator(mock_config)
+            orchestrator._self_backup = AsyncMock()
+            orchestrator._internal_excludes = AsyncMock(return_value=["/internal/repo"])
+            result = await orchestrator.run_backup("job-1", trigger="manual", skip_databases=True, skip_flash=True)
+        assert result["status"] == "partial"
+        orchestrator.backup_engine.backup.assert_awaited_once()
+        _, paths, excludes, _ = orchestrator.backup_engine.backup.await_args.args
+        assert str(app_a) in paths
+        assert str(app_a / "cache") in paths
+        assert str(app_b) in paths
+        assert set(excludes) == {f"{app_b}/**/cache", "/internal/repo"}
+        async with aiosqlite.connect(db_path) as db:
+            cursor = await db.execute("SELECT exclude_patterns FROM watched_directories WHERE id = 'a'")
+            assert (await cursor.fetchone())[0] == stored_patterns
+            cursor = await db.execute("SELECT status, error_message FROM job_runs WHERE id = ?", (result["run_id"],))
+            status, message = await cursor.fetchone()
+            assert status == "partial"
+            assert str(app_a) in message
+            assert "Invalid exclusions" in message
+            assert "backing up without this directory's exclusions" in message
+            cursor = await db.execute("SELECT status FROM job_run_targets WHERE run_id = ?", (result["run_id"],))
+            assert (await cursor.fetchone())[0] == "success"
+        assert orchestrator.notifier.send.await_args.args[0] == "backup.partial"
+
+    @pytest.mark.asyncio
+    async def test_directory_filter_covering_dump_directory_falls_back_to_full_backup(self, db_path, mock_config):
+        async with aiosqlite.connect(db_path) as db:
+            await db.execute(
+                "INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled) VALUES (?, ?, ?, ?, 1)",
+                ("a", str(mock_config.config_dir), "A", json.dumps(["./dumps/"])),
+            )
+            await db.commit()
+        with patch("app.services.orchestrator.decrypt_config", return_value={}):
+            orchestrator = make_orchestrator(mock_config)
+            orchestrator._self_backup = AsyncMock()
+            orchestrator._internal_excludes = AsyncMock(return_value=["/internal/repo"])
+            result = await orchestrator.run_backup("job-1", trigger="manual", skip_databases=True, skip_flash=True)
+        assert result["status"] == "partial"
+        orchestrator.backup_engine.backup.assert_awaited_once()
+        _, paths, excludes, _ = orchestrator.backup_engine.backup.await_args.args
+        assert str(mock_config.dump_dir) in paths
+        assert excludes == ["/internal/repo"]
+        async with aiosqlite.connect(db_path) as db:
+            cursor = await db.execute("SELECT error_message FROM job_runs WHERE id = ?", (result["run_id"],))
+            assert "exclusions cover Arkive's own dump directory" in (await cursor.fetchone())[0]
+
+    @pytest.mark.asyncio
     async def test_partial_status_on_database_dump_failure(self, db_path, mock_config):
         """A successful upload with failed database dumps should report partial."""
         from app.services.db_dumper import DumpResult

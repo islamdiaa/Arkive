@@ -1,6 +1,6 @@
 import { mockApi } from './mock';
 import { handleUnauthorized } from './session';
-import type { DatabaseHealthResponse } from '$lib/types';
+import type { DatabaseHealthResponse, DockerMountInventory } from '$lib/types';
 
 const BASE_URL = '/api';
 
@@ -122,10 +122,10 @@ const realApi = {
 	listContainers: () => request<any>('/discover/containers'),
 	listDatabases: () => request<any>('/databases'),
 	getDatabaseHealth: () => request<DatabaseHealthResponse>('/databases/health'),
-	acceptDatabaseSize: (key: string) =>
+	acceptDatabaseSize: (key: string, run_id: string | null) =>
 		request<{ key: string; accepted_from: string }>('/databases/health/accept-size', {
 			method: 'POST',
-			body: JSON.stringify({ key }),
+			body: JSON.stringify({ key, run_id }),
 		}),
 	dumpDatabase: (container: string, dbName: string) =>
 		request<any>(`/databases/${container}/${dbName}/dump`, { method: 'POST' }),
@@ -147,6 +147,7 @@ const realApi = {
 	addDirectory: (data: any) => request<any>('/directories', { method: 'POST', body: JSON.stringify(data) }),
 	updateDirectory: (id: string, data: any) => request<any>(`/directories/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
 	deleteDirectory: (id: string) => request<any>(`/directories/${id}`, { method: 'DELETE' }),
+	scanDockerMounts: () => request<DockerMountInventory>('/directories/docker-mounts'),
 	scanDirectories: () => request<any>('/directories/scan', { method: 'POST' }),
 	getLogs: (lines?: number) => request<any>(`/logs${lines ? `?lines=${lines}` : ''}`),
 	clearLogs: () => request<any>('/logs', { method: 'DELETE' }),

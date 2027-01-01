@@ -110,9 +110,11 @@ def _neutralize_ephemeral_path_check():
     module-scoped client fixtures are covered too); tests can opt back in to
     the real check with the ``real_ephemeral_check`` fixture."""
     import app.api.targets as targets_mod
+    import app.services.rclone_remotes as remotes_mod
 
     mp = pytest.MonkeyPatch()
     mp.setattr(targets_mod, "ephemeral_path_reason", lambda *a, **k: None)
+    mp.setattr(remotes_mod, "ephemeral_path_reason", lambda *a, **k: None)
     yield
     mp.undo()
 

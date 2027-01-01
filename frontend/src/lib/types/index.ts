@@ -28,7 +28,7 @@ export interface BackupJob {
 export interface StorageTarget {
   id: string;
   name: string;
-  type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi';
+  type: 'b2' | 'dropbox' | 'gdrive' | 's3' | 'local' | 'sftp' | 'wasabi' | 'rclone';
   enabled: boolean;
   /** Backend writes 'ok' / 'error' after a test; 'unknown' until tested. */
   status: 'ok' | 'healthy' | 'error' | 'unknown' | string;
@@ -469,4 +469,19 @@ export interface SSEEvent {
   type: SSEEventType;
   data: Record<string, unknown>;
   timestamp: string;
+}
+
+export interface DockerMountInventory {
+  container_count: number;
+  mapping_verified: boolean;
+  mounts: {
+    type: string;
+    source: string;
+    volume_name: string | null;
+    arkive_path: string | null;
+    status: 'accessible' | 'unavailable' | 'excluded';
+    reason: string;
+    path_kind: 'file' | 'directory' | null;
+    consumers: { container: string; status: string; destination: string; read_only: boolean; is_arkive: boolean }[];
+  }[];
 }

@@ -229,6 +229,7 @@ async def complete_setup(
             _sanitize_name,
             _validate_local_path,
             _validate_provider_config,
+            _validate_remote_storage,
         )
 
         storage = dict(body.storage)
@@ -242,6 +243,7 @@ async def complete_setup(
             target_errors.append("Storage target name is invalid")
         else:
             errors = _validate_provider_config(storage_type, storage_config)
+            errors.extend(_validate_remote_storage(cloud_manager, storage_type, storage_config))
             if storage_type == "local":
                 errors.extend(_validate_local_path(storage_config))
             target_errors.extend(errors)

@@ -585,6 +585,9 @@ async def delete_job(
         await event_bus.publish("job.deleted", {"job_id": job_id, "name": job_name})
 
     logger.info("Deleted backup job: %s (%s)", job_id, job_name)
+    if job["type"] == "db_export":
+        root = get_config().config_dir / "exports" / job_id
+        return {"message": f"Export job deleted. Unencrypted dumps remain in {root}/."}
     return {"message": "Backup job deleted."}
 
 

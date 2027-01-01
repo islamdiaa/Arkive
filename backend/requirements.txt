@@ -1,8 +1,8 @@
 # Web framework
-fastapi==0.168.3
+fastapi==0.168.5
 uvicorn[standard]==0.58.0
 python-multipart==0.0.37
-sse-starlette==4.0.1
+sse-starlette==4.0.2
 
 # Database
 aiosqlite==0.22.1
@@ -11,8 +11,8 @@ aiosqlite==0.22.1
 docker==7.2.0
 
 # Scheduler
-apscheduler==3.11.3
-croniter==8.0.0
+apscheduler==3.11.4
+croniter==8.0.1
 
 # Notifications (90+ services)
 apprise==2.4.0

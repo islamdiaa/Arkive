@@ -407,3 +407,20 @@ async def test_directories_full_crud_roundtrip(client, tmp_path):
     # Verify gone
     list_resp3 = await client.get("/api/directories", headers=auth_headers(data["api_key"]))
     assert all(d["id"] != dir_id for d in list_resp3.json()["directories"])
+
+
+@pytest.mark.parametrize("pattern", ["../outside", "/etc", "[Cc]ache"])
+async def test_invalid_directory_exclusion_does_not_replace_existing_filters(client, tmp_path, pattern):
+    data = await do_setup(client)
+    headers = auth_headers(data["api_key"])
+    body = {"path": str(tmp_path), "label": "Scoped", "exclude_patterns": ["cache/"]}
+    created = await client.post("/api/directories", json=body, headers=headers)
+    assert created.status_code == 201
+    directory_id = created.json()["id"]
+    invalid = {**body, "exclude_patterns": [pattern]}
+    rejected_create = await client.post("/api/directories", json=invalid, headers=headers)
+    assert rejected_create.status_code == 422
+    rejected = await client.put(f"/api/directories/{directory_id}", json=invalid, headers=headers)
+    assert rejected.status_code == 422
+    listed = await client.get("/api/directories", headers=headers)
+    assert listed.json()["directories"][0]["exclude_patterns"] == ["cache/"]

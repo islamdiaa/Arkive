@@ -36,6 +36,12 @@ from app.utils.subprocess_runner import CommandResult
 TS_RE = r"\d{8}_\d{6}"
 
 
+def _empty_database(path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t (a)")
+    conn.close()
+
+
 def pg_dump_output(db_name: str) -> bytes:
     return (
         b"--\n-- PostgreSQL database dump\n--\n\n"
@@ -822,7 +828,7 @@ class TestManifest:
 
         async def fake_run(cmd, **kwargs):
             if ".backup" in cmd[-1]:
-                Path(cmd[-1].split(" ", 1)[1].strip("'")).write_bytes(b"SQLite format 3\x00" + b"\x00" * 100)
+                _empty_database(cmd[-1].split(" ", 1)[1].strip("'"))
                 return CommandResult(0, "", "", 0.1, "")
             if cmd[-1].startswith("PRAGMA integrity_check"):
                 return CommandResult(1, "", "Error: no such collation sequence: icu_root", 0.1, "")
@@ -1257,7 +1263,7 @@ class TestSqliteIntegrityFailure:
     def _fake_run(self, integrity_stdout, integrity_stderr="", returncode=0):
         async def fake_run(cmd, **kwargs):
             if ".backup" in cmd[-1]:
-                Path(cmd[-1].split(" ", 1)[1].strip("'")).write_bytes(b"SQLite format 3\x00" + b"\x00" * 100)
+                _empty_database(cmd[-1].split(" ", 1)[1].strip("'"))
                 return CommandResult(0, "", "", 0.1, "")
             if cmd[-1].startswith("PRAGMA integrity_check"):
                 return CommandResult(returncode, integrity_stdout, integrity_stderr, 0.1, "")
