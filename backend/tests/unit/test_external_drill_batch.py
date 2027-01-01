@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiosqlite
 import pytest
@@ -32,7 +33,14 @@ async def batch(tmp_path, monkeypatch):
         }.items():
             await set_setting(db, key, value)
     data = _sqlite_bytes(tmp_path)
-    state = SimpleNamespace(reads=[], fail="", events=[], runs=["v1", "v1"], digests=["abc", "abc"])
+    state = SimpleNamespace(
+        reads=[],
+        fail="",
+        events=[],
+        runs=["v1", "v1"],
+        digests=["abc", "abc"],
+        dumps=[_entry(f"{n}.db", n, "sqlite", n, size=len(data)) for n in ("a", "b")],
+    )
 
     class Reader(rd.ExternalResticProvider):
         snapshot_id = snapshot_at = export_run = export_at = manifest_digest = None
@@ -55,10 +63,11 @@ async def batch(tmp_path, monkeypatch):
             return rd.DrillSnapshot(self.key, self.key)
 
         async def list_files(self, snapshot):
-            return {name: {"size": len(data)} for name in (rd.DUMP_MANIFEST_NAME, "a.db", "b.db")}
+            files = {d["file"]: {"size": d["size_bytes"]} for d in state.dumps}
+            return {rd.DUMP_MANIFEST_NAME: {}, **files}
 
         async def read_manifest(self, snapshot, scratch):
-            return {"dumps": [_entry(f"{n}.db", n, "sqlite", n, size=len(data)) for n in ("a", "b")]}
+            return {"dumps": state.dumps}
 
         async def restore_files(self, snapshot, names, directory):
             state.reads.append((self.key, names))
@@ -100,6 +109,49 @@ async def test_identical_exports_repeat_sample_and_rotate_together(batch):
         assert (await latest_drill(db))["status"] == "passed"
         await set_setting(db, "external_restic_secondary", "three")
         assert await latest_drill(db) is None
+
+
+@pytest.mark.parametrize("block", ["host bind mount", "roles dump exceeds"])
+async def test_blocked_sql_leaves_the_only_slot_for_sqlite(batch, monkeypatch, block):
+    engine, state, _ = batch
+    state.dumps[0] = _entry("a.sql", "a", "postgres", "a")
+    host = AsyncMock(return_value=None)
+    monkeypatch.setattr(engine, "_resolve_host_restore_dir", host)
+    if block == "roles dump exceeds":
+        host.return_value = "/scratch"
+        state.dumps.append(_entry("roles.sql", "a", "postgres", "", kind="globals", size=2049 * rd.MIB))
+
+    summary = await engine.run_drill()
+    assert summary["status"] == "passed" and summary["databases_passed"] == 2
+    assert state.reads == [("one", ["b.db"]), ("two", ["b.db"])]
+    (row,) = await _rows(engine.config, "SELECT locations FROM restore_drills")
+    for location in json.loads(row["locations"]):
+        (sql,) = [r for r in location["results"] if r["dump_file"] == "a.sql"]
+        assert sql["status"] == "skipped" and block in sql["detail"]
+
+    # When SQL becomes eligible its earlier skip must not count as a test.
+    host.return_value = "/scratch"
+    state.dumps = state.dumps[:2]
+    monkeypatch.setattr(engine, "_drill_sql_blocking", lambda *args: ("passed", "loaded"))
+    assert (await engine.run_drill())["status"] == "passed"
+    assert state.reads[-2:] == [("one", ["a.sql"]), ("two", ["a.sql"])]
+
+
+async def test_all_sql_blocked_skips_both_copies(batch, monkeypatch):
+    engine, state, _ = batch
+    state.dumps = [_entry("a.sql", "a", "postgres", "a")]
+    monkeypatch.setattr(engine, "_resolve_host_restore_dir", AsyncMock(return_value=None))
+    assert (await engine.run_drill())["status"] == "skipped"
+    assert state.events == ["one", "two"] and not state.reads
+
+
+async def test_matching_mirror_cannot_substitute_sqlite_when_sql_becomes_blocked(batch, monkeypatch):
+    engine, state, _ = batch
+    state.dumps[0] = _entry("a.sql", "a", "postgres", "a")
+    monkeypatch.setattr(engine, "_resolve_host_restore_dir", AsyncMock(side_effect=["/scratch", None]))
+    monkeypatch.setattr(engine, "_drill_sql_blocking", lambda *args: ("passed", "loaded"))
+    assert (await engine.run_drill())["status"] == "limited"
+    assert state.reads == [("one", ["a.sql"])]
 
 
 @pytest.mark.parametrize("attribute", ["runs", "digests"])
@@ -177,7 +229,7 @@ async def test_skip_after_pass_no_longer_completes_external_checklist(batch):
 
 
 async def test_three_skips_on_one_copy_alert_even_when_the_other_passes(batch, monkeypatch):
-    from unittest.mock import AsyncMock, MagicMock
+    from unittest.mock import MagicMock
 
     from app.services.scheduler import ArkiveScheduler
 

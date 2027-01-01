@@ -619,6 +619,7 @@ def select_candidates(
     max_bytes: int,
     *,
     rotate_single: bool = False,
+    blocked: dict[str, str] | None = None,
 ) -> tuple[list[DumpCandidate], list[tuple[DumpCandidate, str, str]]]:
     """Choose which dumps to drill.
 
@@ -670,6 +671,8 @@ def select_candidates(
             )
         elif cand.size_bytes > max_bytes:
             excluded.append((cand, "skipped", f"dump is {_mb(cand.size_bytes)} MB; limit is {limit_mb} MB"))
+        elif blocked and cand.file in blocked:
+            excluded.append((cand, "skipped", blocked[cand.file]))
         else:
             testable.append(cand)
 
@@ -1276,9 +1279,28 @@ class RestoreDrillEngine:
         if not candidates:
             return outcome.skip(f"snapshot {short_id} contains no database dumps")
 
+        roles_dumps = {
+            c.container_name: c
+            for c in candidates
+            if c.kind == "globals" and c.db_type == "postgres" and c.in_snapshot and c.container_name
+        }
+        # Check external SQL prerequisites before spending a sample slot.
+        host_restore_dir = None
+        blocked = {}
+        if external and any(c.is_sql_server for c in candidates):
+            host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent)
+            for cand in candidates:
+                if not cand.is_sql_server or cand.kind != "database":
+                    continue
+                roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
+                if not host_restore_dir:
+                    blocked[cand.file] = "scratch needs a host bind mount for SQL imports"
+                elif roles and roles.size_bytes > max_dump_mb * MIB:
+                    blocked[cand.file] = "roles dump exceeds the size limit"
+
         history = await self._drill_history(outcome.scope)
         chosen, excluded = select_candidates(
-            candidates, history, max_databases, max_dump_mb * MIB, rotate_single=external
+            candidates, history, max_databases, max_dump_mb * MIB, rotate_single=external, blocked=blocked
         )
         if (
             isinstance(provider, ExternalSnapshotProvider)
@@ -1286,28 +1308,18 @@ class RestoreDrillEngine:
             and previous["selected"]
             and (provider.export_run, provider.manifest_digest) == (previous["export_run"], previous["manifest_digest"])
         ):
+            # A newly blocked mirror must report the skip instead of testing a different sample.
             by_name = {c.file: c for c in candidates}
-            chosen = [by_name[name] for name in previous["selected"]]
-        outcome.selected = [c.file for c in chosen]
+            outcome.selected = previous["selected"]
+            chosen = [by_name[name] for name in outcome.selected if name not in blocked]
+        else:
+            outcome.selected = [c.file for c in chosen]
         outcome.results.extend(DrillResult.for_candidate(c, status, reason) for c, status, reason in excluded)
 
-        # Postgres roles dump of each container, restored ahead of its databases.
-        roles_dumps = {
-            c.container_name: c
-            for c in candidates
-            if c.kind == "globals" and c.db_type == "postgres" and c.in_snapshot and c.container_name
-        }
-        host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent) if chosen else None
+        if not external and chosen:
+            host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent)
         for index, cand in enumerate(chosen):
             roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
-            if external and cand.is_sql_server and not host_restore_dir:
-                outcome.results.append(
-                    DrillResult.for_candidate(cand, "skipped", "scratch needs a host bind mount for SQL imports")
-                )
-                continue
-            if external and roles and roles.size_bytes > max_dump_mb * MIB:
-                outcome.results.append(DrillResult.for_candidate(cand, "skipped", "roles dump exceeds the size limit"))
-                continue
             result = await self._drill_one(
                 drill_id, index, cand, provider, snapshot, drill_dir, host_restore_dir, roles=roles
             )
@@ -1322,7 +1334,7 @@ class RestoreDrillEngine:
         elif any(r.status == "limited" for r in outcome.results):
             outcome.status = "limited"
             outcome.error_message = "Restored with limited SQLite verification. See database details."
-        elif external and outcome.passed and outcome.passed < len(chosen):
+        elif external and outcome.passed and outcome.passed < len(outcome.selected):
             outcome.status = "limited"
             outcome.error_message = "Not all selected databases could be tested."
         elif outcome.passed:
