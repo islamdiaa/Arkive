@@ -2,7 +2,16 @@
 
 import pytest
 
-from app.services.repo_paths import build_repo_path, existing_remote
+from app.services.repo_paths import build_repo_path, existing_remote, existing_remote_location
+
+
+@pytest.mark.parametrize("path", ["", "zerobyte/db", "snapshots/arkive-backups", "nas//"])
+def test_exact_location_is_independent_of_arkive_subdirectory(path):
+    config = {"remote_name": "koofr", "remote_path": path}
+    assert existing_remote_location(config) == ("koofr", path)
+    target = {"id": "internal", "type": "rclone", "config": config}
+    prefix = path.rstrip("/") + "/" if path else ""
+    assert build_repo_path(target) == f"rclone:koofr:{prefix}arkive-backups"
 
 
 @pytest.mark.parametrize("path,expected", [("", "arkive-backups"), ("backup/arkive", "backup/arkive/arkive-backups")])
@@ -19,5 +28,7 @@ def test_invalid_remote_name(name):
 
 @pytest.mark.parametrize("path", ["../escape", "a/../b", "a/./b", "/absolute", "a:b", "a\\b", "a\nb", "a;cmd", None])
 def test_invalid_remote_directory(path):
+    with pytest.raises(ValueError):
+        existing_remote_location({"remote_name": "pcloud", "remote_path": path})
     with pytest.raises(ValueError):
         build_repo_path({"type": "rclone", "config": {"remote_name": "pcloud", "remote_path": path}})

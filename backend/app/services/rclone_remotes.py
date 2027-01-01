@@ -15,7 +15,7 @@ import posixpath
 import re
 from pathlib import Path
 
-from app.services.repo_paths import build_repo_path
+from app.services.repo_paths import managed_rclone_location
 from app.utils.mounts import ephemeral_path_reason
 
 # Wrappers that store data under other names or in other files than the ones
@@ -98,8 +98,7 @@ def local_repository_paths(rclone_config: Path, target: dict) -> list[tuple[str,
                     upstream = upstream.removesuffix(":writeback")
                 follow(upstream, rest, exact, seen)
 
-    # "rclone:<remote>:<path>", with a validated remote name and path.
-    _, name, path = build_repo_path(target).split(":", 2)
+    name, path = managed_rclone_location(target)
     walk(name, path, True, frozenset())
     return found
 

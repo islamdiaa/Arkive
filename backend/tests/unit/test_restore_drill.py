@@ -21,7 +21,7 @@ import pytest
 
 import app.services.restore_drill as rd
 from app.core.database import init_db, run_migrations
-from app.services.backup_engine import ResticError
+from app.services.backup_engine import BackupEngine, ResticError
 from app.services.restore_drill import (
     DRILL_MARKER,
     DUMP_MANIFEST_NAME,
@@ -38,6 +38,7 @@ from app.services.restore_drill import (
     valid_pg_dbname,
     verify_sqlite_file,
 )
+from app.services.snapshot_provider import ResticProvider
 
 # ---------------------------------------------------------------------------
 # Realistic dump content (with completion trailers)
@@ -993,6 +994,27 @@ async def test_manifestless_snapshot_uses_history(tmp_path):
     assert docker.created[0].kwargs["image"] == "postgres:16"
     # Only the dump itself was restored: no manifest restore attempted.
     assert all(DUMP_MANIFEST_NAME not in p for paths, _ in backup.restore_calls for p in paths)
+
+
+@pytest.mark.asyncio
+async def test_restic_drill_uses_existing_rclone_remote(tmp_path, monkeypatch):
+    cfg = await _make_cfg(tmp_path, targets=(("t1", "Cloud", "rclone"),))
+    cfg.rclone_config = tmp_path / "rclone.conf"
+    async with aiosqlite.connect(cfg.db_path) as db:
+        config = {"remote_name": "drime", "remote_path": "nas"}
+        await db.execute("UPDATE storage_targets SET config = ? WHERE id = 't1'", (json.dumps(config),))
+        await db.commit()
+
+    engine = BackupEngine(cfg)
+    monkeypatch.setattr(engine, "_get_password", AsyncMock(return_value="test"))
+    snapshots = [{"id": "abc", "paths": [str(cfg.dump_dir)]}]
+    command = AsyncMock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(snapshots)))
+    monkeypatch.setattr("app.services.backup_engine.run_command", command)
+    snapshot = await ResticProvider(cfg, engine).select_snapshot()
+    assert snapshot.id == "abc"
+    assert snapshot.target["id"] == "t1"
+    assert "rclone:drime:nas/arkive-backups" in command.await_args.args[0]
+    assert command.await_args.kwargs["env"]["RCLONE_CONFIG"] == str(cfg.rclone_config)
 
 
 @pytest.mark.asyncio
