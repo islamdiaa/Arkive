@@ -660,9 +660,10 @@ CI (`.github/workflows/build.yml`) runs on every PR:
 
 "Release tests" (`.github/workflows/release-tests.yml`) builds the image once
 and runs the upgrade-path test (from 0.2.4 and the two previous releases), the
-restore round trip and the guided round trip on hosted runners. It triggers on
+restore round trip, the guided round trip and `scripts/app-check.py` (the app
+with real restic and rclone) on hosted runners. It triggers on
 pull requests that touch the image, the schema, discovery and the app profiles,
-the dump and restore code, the harnesses or the version files (so every
+storage targets and directories, the dump and restore code, the harnesses or the version files (so every
 release pull request), and from the
 Actions tab. Run the heavy harnesses there, not on a machine that also runs
 real workloads: they start a privileged Docker daemon and several database
@@ -743,6 +744,22 @@ When changing scheduler behavior:
   `day_or=False` (`utils/cron.py`). Older releases stored schedules the
   trigger refuses; `evaluate_freshness` reports such a job as stale at once
   (`unschedulable_reason`), because it never runs
+
+When adding a target type, a job type or a new way to reach storage:
+- search for every place that treats the existing ones specially (`== "local"`,
+  `db_dump`, type lists, `ephemeral_path_reason`) and give the new one each
+  safeguard or a reason why it needs none. Existing rclone remotes first missed
+  the check for storage inside the container and the exclusion of the
+  repository from its own backup; both runs ended in `success`
+- include what picks a job or a target by itself: the dashboard, the CLI
+  (`arkive backup --now`), status, coverage and the setup checklist
+- extend `scripts/app-check.py`: the backend tests replace restic and rclone
+  with fakes and can't see a backup that went to the wrong place
+
+When the image gets a newer SQLite, restic, rclone or database client:
+- compare the old and new image on real files before merging, and read the
+  release notes for changed defaults. SQLite 3.46 made `integrity_check` read
+  full-text tables, and 0.7.7 left Plex's library out of every backup
 
 When changing provider config handling:
 - normalize before validation and persistence
