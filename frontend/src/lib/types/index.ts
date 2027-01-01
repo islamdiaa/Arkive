@@ -11,7 +11,9 @@ export interface PaginatedResponse<T> {
 export interface BackupJob {
   id: string;
   name: string;
-  type: 'full' | 'db_dump' | 'flash';
+  export_path?: string;
+  last_export_at?: string | null;
+  type: 'full' | 'db_dump' | 'db_export' | 'flash';
   schedule: string;
   enabled: boolean;
   targets: string[];
@@ -78,7 +80,7 @@ export interface JobRun {
   /** Human-readable summary for failed and partial runs. */
   error_message?: string | null;
   job_name?: string | null;
-  job_type?: 'full' | 'db_dump' | 'flash' | null;
+  job_type?: 'full' | 'db_dump' | 'db_export' | 'flash' | null;
   progress?: BackupProgress | null;
 }
 
@@ -295,6 +297,7 @@ export interface OffsiteStatus {
 
 // ── Backup freshness (stale backups) ──
 export interface StaleJob {
+  job_type?: string;
   job_id: string;
   job_name: string;
   last_good_at: string | null;

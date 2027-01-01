@@ -185,6 +185,7 @@ def backup_list(ctx):
 
         def _human(d):
             jobs = d.get("items", d.get("jobs", []))
+            jobs = [job for job in jobs if job.get("type") != "db_export"]
             if not jobs:
                 click.echo("No backup jobs configured.")
                 return

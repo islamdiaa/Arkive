@@ -118,6 +118,35 @@ test.describe('Setup Wizard UI', () => {
     await expect(page.getByText('Local Path', { exact: true })).toBeVisible();
   });
 
+  test('Database exports only skips storage and directory setup', async ({ page }) => {
+    await page.route('**/api/auth/setup', route => route.fulfill({
+      status: 201,
+      json: { api_key: 'demo-key', target_created: false, target_errors: [], jobs_created: 1 },
+    }));
+    await page.goto('/setup');
+    await page.locator('#enc-password').fill('securepassword123');
+    await page.locator('#confirm-password').fill('securepassword123');
+    const next = page.getByRole('button', { name: 'Next', exact: true });
+    await next.click();
+    await page.getByRole('button', { name: 'Skip' }).click();
+    await page.getByRole('button', { name: /Existing rclone remote/ }).click();
+    await expect(next).toBeDisabled();
+    await page.locator('#rclone-name').fill('pcloud');
+    await expect(next).toBeEnabled();
+    await page.getByRole('button', { name: /Database exports only/ }).click();
+    await expect(page.locator('#rclone-name')).toHaveCount(0);
+    await next.click();
+    await expect(page.locator('h2')).toHaveText('Database Export Schedule');
+    await expect(page.getByText('Full Backup', { exact: true })).toHaveCount(0);
+    const request = page.waitForRequest('**/api/auth/setup');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+    expect((await request).postDataJSON()).toEqual({
+      encryption_password: 'securepassword123', export_only: true, db_dump_schedule: '0 6,18 * * *',
+    });
+    await expect(page.getByText(/Settings → Jobs/)).toBeVisible();
+    await expect(page.getByText(/NOT saved/)).toHaveCount(0);
+  });
+
   test('Can navigate through all steps', async ({ page }) => {
     await page.goto('/setup');
 

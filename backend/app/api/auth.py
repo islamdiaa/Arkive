@@ -168,6 +168,22 @@ async def complete_setup(
     if not body.encryption_password:
         raise HTTPException(422, "encryption_password is required")
 
+    schedules = body.schedules or {}
+    if body.export_only:
+        if body.storage or body.target_ids or body.directory_ids or body.directories:
+            raise HTTPException(422, "Export-only setup does not accept storage targets or directories")
+        jobs = [
+            (str(uuid.uuid4())[:8], "Database Export", "db_export", schedules.get("db_export", body.db_dump_schedule)),
+        ]
+    else:
+        jobs = [
+            (str(uuid.uuid4())[:8], "DB Dumps", "db_dump", schedules.get("db_dump", body.db_dump_schedule)),
+            (str(uuid.uuid4())[:8], "Full Backup", "full", schedules.get("cloud_sync", body.cloud_sync_schedule)),
+            (str(uuid.uuid4())[:8], "Flash Backup", "flash", schedules.get("flash", body.flash_schedule)),
+        ]
+    for _, _, _, schedule in jobs:
+        validate_cron_expression(schedule)
+
     # Generate API key
     api_key = generate_api_key()
     api_key_hash = hash_api_key(api_key)
@@ -203,7 +219,6 @@ async def complete_setup(
     # Create default backup jobs
     target_ids = list(body.target_ids or [])
     directory_ids = list(body.directory_ids or [])
-    schedules = body.schedules or {}
     target_errors: list[str] = []
 
     created_target: dict | None = None
@@ -247,7 +262,7 @@ async def complete_setup(
                 created_target = {"id": target_id, "type": storage_type, "config": storage_config}
 
     candidate_directories = list(body.directories or [])
-    if not directory_ids and not candidate_directories:
+    if not body.export_only and not directory_ids and not candidate_directories:
         candidate_directories = [path for path, _label in _default_setup_directories(request)]
 
     if not directory_ids and candidate_directories:
@@ -266,27 +281,23 @@ async def complete_setup(
             )
             directory_ids.append(dir_id)
 
-    # Validate cron expressions before creating any jobs
-    db_dump_sched = schedules.get("db_dump", body.db_dump_schedule)
-    cloud_sync_sched = schedules.get("cloud_sync", body.cloud_sync_schedule)
-    flash_sched = schedules.get("flash", body.flash_schedule)
-    for sched in (db_dump_sched, cloud_sync_sched, flash_sched):
-        validate_cron_expression(sched)
-
-    jobs = [
-        (str(uuid.uuid4())[:8], "DB Dumps", "db_dump", db_dump_sched),
-        (str(uuid.uuid4())[:8], "Full Backup", "full", cloud_sync_sched),
-        (str(uuid.uuid4())[:8], "Flash Backup", "flash", flash_sched),
-    ]
     jobs_created = []
     for job_id, name, job_type, schedule in jobs:
         # Cloud Sync gets target_ids, all jobs get directory_ids
         job_targets = target_ids if job_type == "full" else []
         job_dirs = directory_ids if directory_ids else candidate_directories
         await db.execute(
-            """INSERT INTO backup_jobs (id, name, type, schedule, targets, directories)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (job_id, name, job_type, schedule, json.dumps(job_targets), json.dumps(job_dirs)),
+            """INSERT INTO backup_jobs (id, name, type, schedule, targets, directories, include_flash)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                job_id,
+                name,
+                job_type,
+                schedule,
+                json.dumps(job_targets),
+                json.dumps(job_dirs),
+                int(job_type != "db_export"),
+            ),
         )
         jobs_created.append(
             {
@@ -332,10 +343,10 @@ async def complete_setup(
     first_backup_triggered = False
     if body.run_first_backup and scheduler is not None:
         try:
-            # Find the cloud sync job (type="full") to run first
-            full_job = next((j for j in jobs_created if j["type"] == "full"), None)
-            if full_job and hasattr(scheduler, "trigger_job"):
-                await scheduler.trigger_job(full_job["id"])
+            first_type = "db_export" if body.export_only else "full"
+            first_job = next(j for j in jobs_created if j["type"] == first_type)
+            if hasattr(scheduler, "trigger_job"):
+                await scheduler.trigger_job(first_job["id"])
                 first_backup_triggered = True
         except Exception as e:
             # Non-fatal: the first backup runs on the next schedule instead.

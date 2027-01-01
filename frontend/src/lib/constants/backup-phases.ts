@@ -16,6 +16,7 @@ function canonicalIndex(key: string): number {
 
 /** Phases a job of the given type actually runs (unknown type → all phases). */
 export function phasesForJobType(type: string | null | undefined): BackupPhase[] {
+  if (type === 'db_export') return BACKUP_PHASES.filter(p => p.key === 'discovering' || p.key === 'dumping_databases');
   if (type === 'db_dump') return BACKUP_PHASES.filter(p => p.key !== 'flash_backup');
   if (type === 'flash') return BACKUP_PHASES.filter(p => p.key !== 'dumping_databases');
   return [...BACKUP_PHASES];

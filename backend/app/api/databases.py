@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.core.activity import log_activity
 from app.core.dependencies import get_db, get_db_dumper, require_auth
-from app.services.database_health import accept_current_size, database_health
+from app.services.database_health import StaleDumpError, accept_current_size, database_health
 from app.services.db_exclusions import excluded_identities, identity, set_excluded
 from app.services.lock_manager import BackupLockManager
 
@@ -65,6 +65,7 @@ async def get_database_health(db: aiosqlite.Connection = Depends(get_db)):
 
 class AcceptSize(BaseModel):
     key: str
+    run_id: str | None = None
 
 
 @router.post("/health/accept-size")
@@ -75,7 +76,10 @@ async def accept_database_size(body: AcceptSize, db: aiosqlite.Connection = Depe
     baseline, so a deliberate shrink (data purged on purpose) no longer makes
     runs partial.
     """
-    accepted = await accept_current_size(db, body.key)
+    try:
+        accepted = await accept_current_size(db, body.key, body.run_id)
+    except StaleDumpError as exc:
+        raise HTTPException(409, "The dump changed. Review the latest size before accepting it.") from exc
     if accepted is None:
         raise HTTPException(404, "No successful dump of that database is recorded")
     await log_activity(

@@ -62,7 +62,7 @@
 				if (jobs.length > 0) {
 					// Deep link from the dashboard's overdue-backups alert: /backups?job=<id>
 					const requested = $page.url.searchParams.get('job');
-					await selectJob(jobs.find(j => j.id === requested) ?? jobs[0]);
+					await selectJob(jobs.find(j => j.id === requested) ?? jobs.find(j => j.type !== 'db_export') ?? jobs[0]);
 				}
 			} catch (e: any) {
 				console.error(e);
@@ -155,9 +155,9 @@
 				on:click={triggerBackup}
 				disabled={!selectedJob || triggering || $backupRunning}
 				class="btn-primary ml-auto disabled:opacity-50 disabled:cursor-not-allowed"
-				aria-label="Trigger backup now"
+				aria-label={selectedJob?.type === 'db_export' ? 'Run database export' : 'Trigger backup now'}
 			>
-				{$backupRunning ? 'Backup Running…' : 'Backup Now'}
+				{selectedJob?.type === 'db_export' ? ($backupRunning ? 'Export Running…' : 'Run Export') : ($backupRunning ? 'Backup Running…' : 'Backup Now')}
 			</button>
 		</div>
 

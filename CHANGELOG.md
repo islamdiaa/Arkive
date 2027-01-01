@@ -10,6 +10,8 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Added
+- Choose Database exports only during setup to schedule local exports without a storage target or watched directories.
+- Database Export jobs publish validated local dumps and a manifest for external backup tools, without uploading to a repository.
 - Honor `DOCKER_HOST` during startup and Docker client initialization, allowing socket proxies and alternative Unix sockets without the default socket mount.
 - Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
 - Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning. A remote that stores its data inside the Arkive container is refused, because backups there are lost at the next update.

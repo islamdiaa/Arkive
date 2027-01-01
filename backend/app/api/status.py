@@ -237,7 +237,7 @@ async def _database_stats(db: aiosqlite.Connection) -> tuple[int, int, bool]:
         cursor = await db.execute(
             """SELECT jr.id
                FROM job_runs jr
-               WHERE EXISTS (
+               WHERE jr.job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') AND EXISTS (
                    SELECT 1 FROM job_run_databases jrd WHERE jrd.run_id = jr.id
                )
                ORDER BY jr.started_at DESC
@@ -357,7 +357,9 @@ async def get_status(request: Request, db: aiosqlite.Connection = Depends(get_db
 
     # Last backup
     try:
-        cursor = await db.execute("SELECT * FROM job_runs ORDER BY started_at DESC LIMIT 1")
+        cursor = await db.execute(
+            "SELECT * FROM job_runs WHERE job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') ORDER BY started_at DESC LIMIT 1"
+        )
         last_run = await cursor.fetchone()
     except (sqlite3.OperationalError, aiosqlite.OperationalError):
         last_run = None

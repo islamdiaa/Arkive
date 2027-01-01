@@ -111,6 +111,23 @@ async def test_accept_size_clears_the_shrink_warning(client):
     assert any(e["action"] == "size_accepted" for e in entries)
 
 
+async def test_stale_export_acceptance_cannot_clear_repository_warning(client):
+    headers = auth_headers(await _seed(client, [200 * MIB] * 4 + [20 * MIB, 10 * MIB]))
+    async with aiosqlite.connect(get_config().db_path) as db:
+        await db.executescript("""
+            INSERT INTO backup_jobs (id,name,type,schedule) VALUES ('exp','Export','db_export','0 2 * * *');
+            UPDATE job_runs SET job_id='exp', status='partial' WHERE id='r6';
+            DELETE FROM job_run_targets WHERE run_id='r6';
+            UPDATE job_run_databases SET host_path=NULL, shrink_flagged=1 WHERE run_id='r6';
+        """)
+    url = "/api/databases/health/accept-size"
+    data = {"key": KEY, "run_id": "r6"}
+    assert (await client.post(url, json=data, headers=headers)).status_code == 200
+    assert (await client.post(url, json=data, headers=headers)).status_code == 409
+    item = (await client.get("/api/databases/health", headers=headers)).json()["items"][0]
+    assert item["last_success_run_id"] == "r5" and item["shrunk"]
+
+
 async def test_accept_size_unknown_database(client):
     api_key = await _seed(client, [])
     resp = await client.post("/api/databases/health/accept-size", json={"key": KEY}, headers=auth_headers(api_key))

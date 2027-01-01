@@ -260,6 +260,24 @@ async def test_accepting_the_new_size_resets_the_baseline(db):
     assert await accept_current_size(db, "unknown-key") is None
 
 
+async def test_export_acceptance_does_not_reset_snapshot_history(db):
+    await discover(db, PG)
+    for day in range(1, 5):
+        await add_run(db, f"r{day}", day, [(PG, "success", 200 * MIB)])
+    await add_run(db, "small", 5, [(PG, "success", 20 * MIB)], flagged=True, uploaded=False, run_status="partial")
+    await db.execute("INSERT INTO backup_jobs (id,name,type,schedule) VALUES ('exp','Export','db_export','0 2 * * *')")
+    await db.execute("UPDATE job_runs SET job_id='exp' WHERE id='small'")
+    await db.execute("UPDATE job_run_databases SET host_path=NULL WHERE run_id='small'")
+    await db.commit()
+
+    item = (await database_health(db))["items"][0]
+    assert item["shrunk"] and item["last_success_run_id"] == "small"
+    assert item["restorable_as_of"] == "2026-11-04T02:05:00Z"
+    assert (await accept_current_size(db, PG_KEY))["accepted_from"] == "2026-11-05T02:05:00Z"
+    assert not (await database_health(db))["items"][0]["shrunk"]
+    assert await shrink_warnings(db, "now", [result(PG, 20 * MIB)])
+
+
 async def test_a_lasting_shrink_keeps_warning_until_the_size_returns(db):
     """Flagged dumps never become the baseline, so the shrink doesn't turn
     into the new normal after a few runs."""
@@ -650,7 +668,14 @@ async def test_history_lookups_use_an_index(db):
     and every run stay fast however many runs are recorded."""
     from app.services.database_health import _HISTORY_SQL
 
-    params = {"key": PG_KEY, "container": "app-db", "name": "app", "exclude_run_id": None, "uploaded_by": "x"}
+    params = {
+        "key": PG_KEY,
+        "container": "app-db",
+        "name": "app",
+        "exclude_run_id": None,
+        "uploaded_by": "x",
+        "export": False,
+    }
     cursor = await db.execute("EXPLAIN QUERY PLAN " + _HISTORY_SQL, params)
     plan = [row[3] for row in await cursor.fetchall()]
 

@@ -31,7 +31,7 @@
 
 	let deleteConfirmId = '';
 	let deleteConfirmOpen = false;
-	let deleteConfirmName = '';
+	let deleteConfirmMessage = '';
 
 	onMount(async () => {
 		try {
@@ -84,17 +84,23 @@
 
 	function openDeleteConfirm(job: any) {
 		deleteConfirmId = job.id;
-		deleteConfirmName = job.name;
+		deleteConfirmMessage = `Are you sure you want to delete "${job.name}"? This cannot be undone.`;
+		if (job.type === 'db_export') {
+			const root = job.export_path?.replace(/\/ready$/, '') ?? `/config/exports/${job.id}`;
+			deleteConfirmMessage += ` Unencrypted dumps will remain in ${root}/.`;
+		}
 		deleteConfirmOpen = true;
 	}
 
 	async function confirmDeleteJob() {
 		try {
-			await api.deleteJob(deleteConfirmId);
-			jobs = jobs.filter(j => j.id !== deleteConfirmId);
+			const id = deleteConfirmId;
+			const isExport = jobs.find(j => j.id === id)?.type === 'db_export';
+			const result = await api.deleteJob(id);
+			jobs = jobs.filter(j => j.id !== id);
 			deleteConfirmId = '';
 			deleteConfirmOpen = false;
-			addToast({ type: 'success', message: 'Job deleted' });
+			addToast({ type: 'success', message: isExport && result?.message ? result.message : 'Job deleted' });
 		} catch (e: any) {
 			addToast({ type: 'error', message: e.message });
 		}
@@ -106,7 +112,7 @@
 <ConfirmDangerModal
 	bind:open={deleteConfirmOpen}
 	title="Delete Backup Job"
-	message="Are you sure you want to delete &quot;{deleteConfirmName}&quot;? This cannot be undone."
+	message={deleteConfirmMessage}
 	confirmText="DELETE"
 	confirmLabel="Delete Job"
 	on:confirm={confirmDeleteJob}
@@ -146,7 +152,7 @@
 			</div>
 			<div id="new-job-type-help" class="mt-3 rounded-md border border-border-muted bg-bg-elevated/50 px-3 py-2 text-xs text-text-secondary space-y-1">
 				<p><span class="font-medium text-text">{jobTypeLabel(newType)}:</span> {jobTypeDescription(newType)}</p>
-				<p>{JOB_TYPES_OVERVIEW}</p>
+				{#if newType !== 'db_export'}<p>{JOB_TYPES_OVERVIEW}</p>{/if}
 			</div>
 			<button on:click={addJob} disabled={!newName} class="btn-primary mt-4 disabled:opacity-50">Create</button>
 		</div>
@@ -186,6 +192,10 @@
 								<code class="font-mono">{job.schedule}</code>
 							</p>
 							<p class="text-xs text-text-secondary mt-0.5">{describeCron(job.schedule)}</p>
+							{#if job.type === 'db_export'}
+								<p class="mt-1 text-xs text-text-secondary">Local exports · <code class="break-all">{job.export_path}</code></p>
+								<p class="text-xs text-text-secondary">Last successful export · {job.last_export_at ? new Date(job.last_export_at).toLocaleString() : 'None yet'}</p>
+							{/if}
 						</div>
 						<div class="flex items-center gap-3 shrink-0">
 							<FormToggle

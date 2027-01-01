@@ -78,7 +78,7 @@ async def evaluate_backup_coverage(
         cursor = await db.execute(
             """SELECT started_at
                FROM job_runs
-               WHERE status IN ('success', 'partial')
+               WHERE job_id NOT IN (SELECT id FROM backup_jobs WHERE type = 'db_export') AND status IN ('success', 'partial')
                ORDER BY started_at DESC
                LIMIT 1"""
         )
