@@ -7,7 +7,8 @@
   import { api } from '$lib/api/client';
   import { addToast } from '$lib/stores/app';
   import { onMount, tick } from 'svelte';
-  import { settingsSchema } from '$lib/schemas/settings';
+  import ExternalResticFields from './ExternalResticFields.svelte';
+  import { settingsSchema, type ExternalResticSettings } from '$lib/schemas/settings';
   import SectionCard from '$lib/components/ui/SectionCard.svelte';
   import FormInput from '$lib/components/ui/FormInput.svelte';
   import FormSelect from '$lib/components/ui/FormSelect.svelte';
@@ -27,24 +28,11 @@
   let dumpCompression = 'none';
   let backupTimeoutMinutes: number | string = 60;
   let provider = 'restic';
-  let kopia = {
-    kopia_repository_id: '', kopia_source: '', kopia_export_path: '.',
-    kopia_snapshot_max_hours: 24, kopia_export_max_hours: 24,
+  let external: ExternalResticSettings = {
+    external_restic_primary: '', external_restic_secondary: '',
+    external_restic_tag: '', external_restic_host: '', external_restic_export_path: '',
+    external_restic_snapshot_max_hours: 24, external_restic_export_max_hours: 24,
   };
-  let testingKopia = false;
-
-  async function testKopia() {
-    testingKopia = true;
-    try {
-      const result = await api.post<{ snapshot_id: string; export_run: string }>('/drills/test-kopia', kopia);
-      addToast({ type: 'success', message: `Kopia snapshot ${result.snapshot_id.slice(0, 8)} contains export ${result.export_run}. No databases downloaded.` });
-    } catch (e: any) {
-      addToast({ type: 'error', message: e.message || 'Could not check Kopia' });
-    } finally {
-      testingKopia = false;
-    }
-  }
-
   let drillEnabled = true;
   let drillSchedule = '0 7 * * 0';
   let drillMaxDatabases: number | string = 3;
@@ -57,15 +45,25 @@
 
   // Track original values for dirty detection
   let originalValues = '';
+  let savedProvider: Record<string, string | number> = {};
+  function providerSettings() {
+    return {
+      restore_drill_provider: provider,
+      ...(provider === 'external_restic' ? external : {}),
+    };
+  }
+
   function snapshot(): string {
     return JSON.stringify({
       serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
-      dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb, provider, kopia,
+      dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
+      provider, external: provider === 'external_restic' ? external : null,
     });
   }
   $: currentValues = JSON.stringify({
     serverName, retentionDays, keepDaily, keepWeekly, keepMonthly, logLevel,
-    dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb, provider, kopia,
+    dumpCompression, backupTimeoutMinutes, drillEnabled, drillSchedule, drillMaxDatabases, drillMaxDumpMb,
+    provider, external: provider === 'external_restic' ? external : null,
   });
   $: isDirty = !loading && originalValues !== currentValues;
 
@@ -99,18 +97,21 @@
       dumpCompression = data.dump_compression === 'gzip' ? 'gzip' : 'none';
       backupTimeoutMinutes = data.backup_timeout_minutes ?? 60;
       provider = data.restore_drill_provider || 'restic';
-      kopia = {
-        kopia_repository_id: data.kopia_repository_id || '',
-        kopia_source: data.kopia_source || '',
-        kopia_export_path: data.kopia_export_path || '.',
-        kopia_snapshot_max_hours: Number(data.kopia_snapshot_max_hours) || 24,
-        kopia_export_max_hours: Number(data.kopia_export_max_hours) || 24,
+      external = {
+        external_restic_primary: data.external_restic_primary || '',
+        external_restic_secondary: data.external_restic_secondary || '',
+        external_restic_tag: data.external_restic_tag || '',
+        external_restic_host: data.external_restic_host || '',
+        external_restic_export_path: data.external_restic_export_path || '',
+        external_restic_snapshot_max_hours: Number(data.external_restic_snapshot_max_hours ?? 24),
+        external_restic_export_max_hours: Number(data.external_restic_export_max_hours ?? 24),
       };
       drillEnabled = data.restore_drill_enabled !== false && data.restore_drill_enabled !== 'false';
       drillSchedule = data.restore_drill_schedule || '0 7 * * 0';
       drillMaxDatabases = Number(data.restore_drill_max_databases) || 3;
       drillMaxDumpMb = Number(data.restore_drill_max_dump_mb) || 2048;
       originalValues = snapshot();
+      savedProvider = providerSettings();
     } catch (e: any) {
       error = e.message || 'Failed to load settings';
     }
@@ -131,15 +132,14 @@
       log_level: logLevel,
       dump_compression: dumpCompression,
       backup_timeout_minutes: backupTimeoutMinutes === '' ? NaN : Number(backupTimeoutMinutes),
-      restore_drill_provider: provider,
-      ...(provider === 'kopia' ? kopia : {}),
       restore_drill_enabled: drillEnabled,
       restore_drill_schedule: drillSchedule.trim(),
       // Empty number inputs become 0/NaN here so validation rejects them.
       restore_drill_max_databases: Number(drillMaxDatabases),
       restore_drill_max_dump_mb: Number(drillMaxDumpMb),
     };
-    const result = settingsSchema.safeParse(values);
+    const selection = providerSettings();
+    const result = settingsSchema.safeParse({ ...values, ...selection });
     if (!result.success) {
       errors = Object.fromEntries(result.error.issues.map(e => [e.path.map(String).join('.') || '_root', e.message]));
       const first = result.error.issues[0];
@@ -149,10 +149,13 @@
     errors = {};
     saving = true;
     try {
-      // Bulk PUT /api/settings with string values ({settings: {...}}).
-      await saveSettings(values);
+      // Submitting a profile key pins its current repository ID. Only send changed fields.
+      const changes = Object.entries(selection).filter(([key, value]) => savedProvider[key] !== value);
+      const submitted = snapshot();
+      await saveSettings({ ...values, ...Object.fromEntries(changes) });
+      savedProvider = selection;
       saved = true;
-      originalValues = snapshot();
+      originalValues = submitted;
       addToast({ type: 'success', message: 'Settings saved' });
       setTimeout(() => saved = false, 3000);
     } catch (e: any) {
@@ -259,34 +262,16 @@
     <div id="restore-drills" class="scroll-mt-6">
       <SectionCard title="Restore Drills" description="Prove your database dumps actually restore, not just that they exist">
         <p class="text-sm text-text-secondary">
-          A drill restores recent database dumps from the latest snapshot and loads them into a temporary, network-isolated copy of each database's own container image to prove they restore. Results appear on the dashboard, and a failed drill sends a “Restore drill failed” notification.
+          A drill restores a sample of database dumps from the latest matching snapshot in an isolated environment. Review the results on the dashboard. A failed drill sends a “Restore drill failed” notification.
         </p>
         <FormSelect
           id="restore-drill-provider"
           label="Recovery provider"
           bind:value={provider}
-          options={[{ value: 'restic', label: 'Restic storage targets' }, { value: 'kopia', label: 'Kopia (read-only)' }]}
+          options={[{ value: 'restic', label: 'Restic storage targets' }, { value: 'external_restic', label: 'External Restic (Zerobyte)' }]}
         />
-        {#if provider === 'kopia'}
-          <p class="text-xs text-text-secondary">
-            Mount the Kopia CLI, repository config and password file in Arkive. Use a trusted repository.
-            Arkive reads the newest snapshot for this exact source and never falls back to another copy.
-          </p>
-          <FormInput id="kopia-repository" label="Repository ID" bind:value={kopia.kopia_repository_id}
-            hint="Copy uniqueIDHex from kopia repository status --json" error={errors.kopia_repository_id} />
-          <FormInput id="kopia-source" label="Snapshot source" bind:value={kopia.kopia_source}
-            hint="For example, user@host:/data" error={errors.kopia_source} />
-          <FormInput id="kopia-exports" label="Export directory" bind:value={kopia.kopia_export_path}
-            hint="Relative path to the job’s ready directory. Use . for the snapshot root." error={errors.kopia_export_path} />
-          <div class="grid gap-4 sm:grid-cols-2">
-            <FormInput id="kopia-snapshot-age" label="Max snapshot age (hours)" type="number"
-              bind:value={kopia.kopia_snapshot_max_hours} error={errors.kopia_snapshot_max_hours} />
-            <FormInput id="kopia-export-age" label="Max export age (hours)" type="number"
-              bind:value={kopia.kopia_export_max_hours} error={errors.kopia_export_max_hours} />
-          </div>
-          <button type="button" class="btn-secondary btn-sm" disabled={testingKopia} on:click={testKopia}>
-            {testingKopia ? 'Checking snapshot…' : 'Test connection'}
-          </button>
+        {#if provider === 'external_restic'}
+          <ExternalResticFields bind:external bind:errors />
         {/if}
         <FormToggle
           id="restore-drill-enabled"
@@ -304,11 +289,11 @@
         <div class="grid grid-cols-2 gap-4">
           <FormInput
             id="restore-drill-max-databases"
-            label="Databases per drill"
+            label={provider === 'external_restic' ? 'Databases per location' : 'Databases per drill'}
             type="number"
             bind:value={drillMaxDatabases}
             error={errors.restore_drill_max_databases}
-            hint="How many databases each drill restores (1–100)"
+            hint={provider === 'external_restic' ? 'Each location restores up to this many databases (1–100)' : 'How many databases each drill restores (1–100)'}
             mono={true}
           />
           <FormInput

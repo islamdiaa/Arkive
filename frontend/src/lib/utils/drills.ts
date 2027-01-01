@@ -1,7 +1,19 @@
 /**
  * Restore drill display helpers.
  */
-import type { LastDrill } from '$lib/types';
+import type { DrillSnapshot, LastDrill, LocationCheck } from '$lib/types';
+
+export function drillProviderName(provider: LastDrill['provider']): string {
+	return provider === 'external_restic' ? 'External Restic' : 'Restic';
+}
+
+export function locationName({ target_name, location_key }: LocationCheck): string {
+	return target_name && target_name !== location_key ? `${target_name} (${location_key})` : location_key;
+}
+
+export function differentExportRuns(locations: DrillSnapshot[]): boolean {
+	return new Set(locations.map(location => location.export_run).filter(Boolean)).size > 1;
+}
 
 type DrillCounts = Pick<LastDrill, 'databases_tested' | 'databases_passed' | 'databases_failed'>;
 
@@ -61,11 +73,11 @@ export function drillCompletedToast(data: Record<string, unknown>): {
 		case 'passed':
 			return { type: 'success', message: `Restore drill passed (${passed}/${tested} databases restored)` };
 		case 'limited':
-			return { type: 'warning', message: 'Kopia restored data with limited verification. Check the drill details.' };
+			return { type: 'warning', message: 'Restore drill completed with limited verification. Check the drill details.' };
 		case 'failed':
 			return {
 				type: 'error',
-				message: tested > 0
+				message: failed > 0
 					? `Restore drill failed: ${failed} of ${tested} databases did not restore`
 					: 'Restore drill failed',
 			};

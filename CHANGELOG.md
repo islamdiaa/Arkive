@@ -10,7 +10,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 ## [Unreleased]
 
 ### Added
-- Run read-only restore drills against an existing Kopia repository and keep drill history separate by source. Restic remains the default.
+- Verify published database exports in one or two external Restic repositories. Drills check each copy in sequence and report separate results. Arkive-managed Restic remains the default.
 - Honor `DOCKER_HOST` during startup and Docker client initialization, allowing socket proxies and alternative Unix sockets without the default socket mount.
 - Read-only Docker mount inventory in Settings, including stopped containers, shared mounts and host-to-Arkive path mapping.
 - Use existing administrator-configured rclone remotes as storage targets, including pCloud, without rewriting their credentials. Known hosted backends count towards both the offsite setup checklist and the dashboard warning. A remote that stores its data inside the Arkive container is refused, because backups there are lost at the next update.

@@ -1,26 +1,24 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { ChevronRight, FlaskConical } from 'lucide-svelte';
+	import DrillSnapshot from '$lib/components/shared/DrillSnapshot.svelte';
 	import StatusBadge from '$lib/components/shared/StatusBadge.svelte';
 	import { getDrill, listDrills, runDrill } from '$lib/api/drills';
 	import { ApiError } from '$lib/api/client';
 	import { addToast } from '$lib/stores/app';
-	import { subscribe as sseSubscribe } from '$lib/stores/sse';
+	import { connected, subscribe as sseSubscribe } from '$lib/stores/sse';
 	import { formatBytes, formatDuration } from '$lib/utils/format';
 	import { formatDate, timeAgo } from '$lib/utils/date';
 	import {
+		differentExportRuns,
 		drillCompletedToast,
+		drillProviderName,
 		drillCountsLabel,
 		hasRunningDrill,
+		locationName,
 		runDrillErrorMessage,
 	} from '$lib/utils/drills';
-	import type { RestoreDrill, RestoreDrillDetail } from '$lib/types';
-
-	function ageAtStart(at: string, started: string | null) {
-		if (!started) return '';
-		const hours = (Date.parse(started) - Date.parse(at)) / 3600000;
-		return hours >= 0 ? ` · ${Number(hours.toFixed(2))}h old at start` : '';
-	}
+	import type { RestoreDrill, RestoreDrillDetail, RestoreDrillResult } from '$lib/types';
 
 	/** How many recent drills to list. */
 	export let limit: number = 5;
@@ -53,36 +51,43 @@
 		pollTimer = null;
 	}
 
+	let listRequest = 0;
+	let detailRequest = 0;
 	async function load() {
+		const request = ++listRequest;
 		try {
 			const result = await listDrills(limit, 0);
+			if (request !== listRequest) return;
+			const trackedId = awaitingId ?? drills.find(d => d.status === 'running')?.id;
 			drills = result.items;
 			total = result.total;
 			error = '';
-			if (awaitingId) {
-				const tracked = drills.find((d) => d.id === awaitingId);
-				if (tracked && tracked.status !== 'running') {
-					awaitingId = null;
-					onChange?.();
-				}
+			const tracked = drills.find(d => d.id === trackedId);
+			if (tracked && tracked.status !== 'running') {
+				awaitingId = null;
+				// Refresh expanded managed results after a missed completion event.
+				if (tracked.id === expandedId && !tracked.locations?.length) loadDetail(tracked.id);
+				onChange?.();
 			}
 		} catch (e: any) {
+			if (request !== listRequest) return;
 			error = e?.message || 'Failed to load restore drills';
 		} finally {
-			loading = false;
+			if (request === listRequest) loading = false;
 		}
 	}
 
 	async function loadDetail(id: string) {
+		const request = ++detailRequest;
 		detailLoadingId = id;
 		detailError = '';
 		try {
 			const detail = await getDrill(id);
-			details = { ...details, [id]: detail };
+			if (request === detailRequest) details = { ...details, [id]: detail };
 		} catch (e: any) {
-			detailError = e?.message || 'Failed to load drill details';
+			if (request === detailRequest) detailError = e?.message || 'Failed to load drill details';
 		} finally {
-			if (detailLoadingId === id) detailLoadingId = null;
+			if (request === detailRequest) detailLoadingId = null;
 		}
 	}
 
@@ -92,8 +97,11 @@
 			return;
 		}
 		expandedId = drill.id;
-		// Running drills have no final results yet; always refetch those.
-		if (!details[drill.id] || drill.status === 'running') loadDetail(drill.id);
+		detailError = '';
+		// External location results are already included in the history response.
+		if (!drill.locations?.length && (!details[drill.id] || details[drill.id].status === 'running')) {
+			loadDetail(drill.id);
+		}
 	}
 
 	async function handleRun() {
@@ -123,21 +131,18 @@
 	});
 
 	const unsubCompleted = sseSubscribe('drill:completed', (event) => {
-		const id = typeof event.data?.drill_id === 'string' ? (event.data.drill_id as string) : null;
-		if (!id || id === awaitingId) awaitingId = null;
 		addToast(drillCompletedToast(event.data ?? {}));
 		load();
-		if (id && expandedId === id) loadDetail(id);
-		else if (id && details[id]) {
-			// Drop the cached (now stale) results so the next expand refetches.
-			const next = { ...details };
-			delete next[id];
-			details = next;
-		}
 		onChange?.();
 	});
 
-	onMount(load);
+	onMount(() => {
+		let initial = true;
+		return connected.subscribe(online => {
+			if (initial || online) load();
+			initial = false;
+		});
+	});
 
 	onDestroy(() => {
 		unsubStarted();
@@ -153,6 +158,42 @@
 	}
 </script>
 
+{#snippet resultTable(results: RestoreDrillResult[], label: string = 'Drill results')}
+	<!-- Scrolls sideways on phones; focusable so it can be scrolled from the keyboard. -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div class="overflow-x-auto" role="region" aria-label={label} tabindex="0">
+		<table class="w-full text-xs">
+			<thead>
+				<tr class="text-left text-text-muted uppercase tracking-wide">
+					<th class="py-1.5 pr-3 font-medium">Database</th>
+					<th class="py-1.5 pr-3 font-medium">Type</th>
+					<th class="py-1.5 pr-3 font-medium">Dump</th>
+					<th class="py-1.5 pr-3 font-medium">Result</th>
+					<th class="py-1.5 pr-3 font-medium">Time</th>
+					<th class="py-1.5 font-medium">Detail</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each results as result, i (i)}
+					<tr class="border-t border-border-muted align-top">
+						<td class="py-1.5 pr-3">
+							<span class="text-text font-medium">{result.db_name}</span>
+							<span class="block text-text-muted">{result.container_name}</span>
+						</td>
+						<td class="py-1.5 pr-3 text-text-secondary">{result.db_type}</td>
+						<td class="py-1.5 pr-3 text-text-secondary whitespace-nowrap">
+							{typeof result.dump_size_bytes === 'number' ? formatBytes(result.dump_size_bytes) : '—'}
+						</td>
+						<td class="py-1.5 pr-3"><StatusBadge status={result.status} size="sm" /></td>
+						<td class="py-1.5 pr-3 text-text-secondary whitespace-nowrap">{seconds(result.duration_seconds)}</td>
+						<td class="py-1.5 text-text-secondary wrap-break-word {result.status === 'failed' ? 'text-danger font-mono' : ''}">{result.detail || '—'}</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
+{/snippet}
+
 <div class="bg-bg-surface border border-border rounded-lg p-5" data-testid="restore-drills-panel">
 	<div class="flex flex-wrap items-start justify-between gap-3 mb-4">
 		<div class="min-w-0">
@@ -161,7 +202,7 @@
 				<h3 class="font-semibold text-text">Restore Drills</h3>
 			</div>
 			<p class="mt-1 text-xs text-text-secondary max-w-2xl">
-				A drill restores recent database dumps from the latest snapshot into a temporary, network-isolated copy of each database's own container image, proving the dumps actually restore.
+				A drill tests a sample of database dumps from the latest matching snapshot in an isolated environment.
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
@@ -209,66 +250,68 @@
 						<span class="text-xs text-text-secondary">{drill.status === 'running' ? 'in progress' : seconds(drill.duration_seconds)}</span>
 						<span class="text-xs text-text-secondary">{drillCountsLabel(drill)}</span>
 						<span class="ml-auto text-[11px] text-text-muted">
-							{drill.provider === 'kopia' ? 'Kopia' : 'Restic'} · {drill.trigger}{drill.target_name ? ` · ${drill.target_name}` : ''}
+							{drillProviderName(drill.provider)} · {drill.trigger}{drill.target_name ? ` · ${drill.target_name}` : ''}
 						</span>
+						{#if !expanded && drill.locations?.length}
+							<span class="w-full flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary">
+								{#each drill.locations as location}
+									<span class="break-all">{locationName(location)} <StatusBadge status={location.status} size="sm" /></span>
+								{/each}
+							</span>
+						{/if}
 					</button>
 					{#if expanded}
+						{@const locations = drill.locations ?? details[drill.id]?.locations ?? []}
 						<div id="drill-detail-{drill.id}" class="px-3 pb-3 pt-1 bg-bg-elevated">
 							{#if drill.error_message}
-								<p class="mb-2 rounded border border-danger-muted bg-danger-bg px-3 py-2 text-xs text-danger">{drill.error_message}</p>
+								<p class="mb-2 rounded border px-3 py-2 text-xs break-words {drill.status === 'failed' ? 'border-danger-muted bg-danger-bg text-danger' : 'border-warning/30 bg-warning-bg text-warning'}">{drill.error_message}</p>
 							{/if}
-							{#if drill.provider === 'kopia'}
-								<div class="mb-2 space-y-1 text-xs text-text-secondary break-all">
-									<p>Source {drill.source} · {drill.export_path}</p>
-									<p>Repository <code>{drill.repository_id}</code></p>
-									{#if drill.snapshot_id}
-										<p>Snapshot <code>{drill.snapshot_id}</code>{#if drill.snapshot_at} · {formatDate(drill.snapshot_at)}{ageAtStart(drill.snapshot_at, drill.started_at)}{/if}</p>
-									{/if}
-									{#if drill.export_run}
-										<p>Export <code>{drill.export_run}</code>{#if drill.export_at} · {formatDate(drill.export_at)}{ageAtStart(drill.export_at, drill.started_at)}{/if}</p>
-									{/if}
-								</div>
+							{#if drill.provider === 'external_restic'}
+								{#if drill.source_tag || drill.export_path}
+									<p class="mb-2 text-xs text-text-secondary break-all">
+										Tag {drill.source_tag || '—'}{drill.source_host ? ` · Host ${drill.source_host}` : ''} · {drill.export_path}
+									</p>
+								{/if}
+								{#if differentExportRuns(locations)}
+									<p class="mb-2 text-xs text-warning">
+										{#if !drill.error_message || drill.status !== 'limited'}The locations contain different export runs.{/if}
+										One copy may be behind. Compare the export times below.
+									</p>
+								{:else if locations.length > 1 && locations.every(location => location.export_run) && !drill.error_message}
+									<p class="mb-2 text-xs text-text-secondary">Both locations contain the same export run.</p>
+								{/if}
 							{:else if drill.snapshot_id}
 								<p class="mb-2 text-[11px] text-text-muted">Snapshot <span class="font-mono">{drill.snapshot_id.slice(0, 8)}</span>{drill.started_at ? ` · started ${formatDate(drill.started_at)}` : ''}</p>
 							{/if}
-							{#if detailLoadingId === drill.id && !details[drill.id]}
-								<p class="text-xs text-text-secondary">Loading results...</p>
-							{:else if detailError && !details[drill.id]}
+							{#if detailError}
 								<p class="text-xs text-danger">{detailError}</p>
+							{/if}
+							{#if locations.length}
+								{#each locations as location}
+									<div class="border-t border-border-muted py-2 space-y-1 text-xs text-text-secondary">
+										<div class="flex flex-wrap gap-2 items-center">
+											<strong class="text-text break-all">{locationName(location)}</strong>
+											<StatusBadge status={location.status} size="sm" />
+											<span>{drillCountsLabel(location)}</span>
+										</div>
+										{#if location.error_message}
+											<p class={location.status === 'failed' ? 'text-danger' : 'text-warning'}>{location.error_message}</p>
+										{/if}
+										<div class="space-y-1 break-all">
+											{#if location.repository_id}
+												<p>{location.repository_verified ? 'Repository verified' : 'Repository unverified'} <code>{location.repository_id}</code></p>
+											{/if}
+											<DrillSnapshot snapshot={location} started={drill.started_at} />
+										</div>
+										{#if location.results?.length}
+											{@render resultTable(location.results, `Drill results for ${locationName(location)}`)}
+										{/if}
+									</div>
+								{/each}
+							{:else if detailLoadingId === drill.id && !details[drill.id]}
+								<p class="text-xs text-text-secondary">Loading results...</p>
 							{:else if details[drill.id]?.results?.length}
-								<!-- Scrolls sideways on phones; focusable so it can be scrolled from the keyboard. -->
-								<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-								<div class="overflow-x-auto" role="region" aria-label="Drill results" tabindex="0">
-									<table class="w-full text-xs">
-										<thead>
-											<tr class="text-left text-text-muted uppercase tracking-wide">
-												<th class="py-1.5 pr-3 font-medium">Database</th>
-												<th class="py-1.5 pr-3 font-medium">Type</th>
-												<th class="py-1.5 pr-3 font-medium">Dump</th>
-												<th class="py-1.5 pr-3 font-medium">Result</th>
-												<th class="py-1.5 pr-3 font-medium">Time</th>
-												<th class="py-1.5 font-medium">Detail</th>
-											</tr>
-										</thead>
-										<tbody>
-											{#each details[drill.id].results as result, i (i)}
-												<tr class="border-t border-border-muted align-top">
-													<td class="py-1.5 pr-3">
-														<span class="text-text font-medium">{result.db_name}</span>
-														<span class="block text-text-muted">{result.container_name}</span>
-													</td>
-													<td class="py-1.5 pr-3 text-text-secondary">{result.db_type}</td>
-													<td class="py-1.5 pr-3 text-text-secondary whitespace-nowrap">
-														{typeof result.dump_size_bytes === 'number' ? formatBytes(result.dump_size_bytes) : '—'}
-													</td>
-													<td class="py-1.5 pr-3"><StatusBadge status={result.status} size="sm" /></td>
-													<td class="py-1.5 pr-3 text-text-secondary whitespace-nowrap">{seconds(result.duration_seconds)}</td>
-													<td class="py-1.5 text-text-secondary wrap-break-word {result.status === 'failed' ? 'text-danger font-mono' : ''}">{result.detail || '—'}</td>
-												</tr>
-											{/each}
-										</tbody>
-									</table>
-								</div>
+								{@render resultTable(details[drill.id].results)}
 							{:else if drill.status === 'running'}
 								<p class="text-xs text-text-secondary">Drill in progress — results appear when it finishes.</p>
 							{:else}

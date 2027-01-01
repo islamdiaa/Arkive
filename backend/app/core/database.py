@@ -399,14 +399,20 @@ MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE restore_drills ADD COLUMN snapshot_at TEXT",
         "ALTER TABLE restore_drills ADD COLUMN export_run TEXT",
         "ALTER TABLE restore_drills ADD COLUMN export_at TEXT",
+        "ALTER TABLE restore_drills ADD COLUMN locations TEXT NOT NULL DEFAULT '[]'",
         # History remains browsable across providers. Only the selected source counts as current evidence.
         """CREATE VIEW current_restore_drills AS
            SELECT rowid AS sequence, * FROM restore_drills
            WHERE provider = COALESCE((SELECT value FROM settings WHERE key='restore_drill_provider'), 'restic')
            AND (provider = 'restic' OR (
-             repository_id = COALESCE((SELECT value FROM settings WHERE key='kopia_repository_id'), '')
-             AND source = COALESCE((SELECT value FROM settings WHERE key='kopia_source'), '')
-             AND export_path = COALESCE((SELECT value FROM settings WHERE key='kopia_export_path'), '.')
+             repository_id = (SELECT value FROM settings WHERE key='external_restic_identity')
+             AND source = json_array(
+               (SELECT value FROM settings WHERE key='external_restic_primary'),
+               COALESCE((SELECT value FROM settings WHERE key='external_restic_secondary'), ''),
+               (SELECT value FROM settings WHERE key='external_restic_tag'),
+               COALESCE((SELECT value FROM settings WHERE key='external_restic_host'), '')
+             )
+             AND export_path = (SELECT value FROM settings WHERE key='external_restic_export_path')
            ))""",
     ],
 }

@@ -413,6 +413,15 @@ def _cand(container, db_type, db_name, size=100, **kw):
 
 
 class TestSelection:
+    def test_single_external_slot_rotates_between_sql_and_sqlite(self):
+        sql = _cand("a", "postgres", "db")
+        sqlite = _cand("b", "sqlite", "app.db")
+        first, _ = select_candidates([sql, sqlite], {}, 1, MIB, rotate_single=True)
+        assert first == [sql]
+        history = {sql.key: ("2026-10-15", "passed")}
+        second, _ = select_candidates([sql, sqlite], history, 1, MIB, rotate_single=True)
+        assert second == [sqlite]
+
     def test_rotation_prefers_failed_then_never_then_oldest(self):
         cands = [
             _cand("a", "sqlite", "a.db"),

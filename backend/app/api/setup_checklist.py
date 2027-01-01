@@ -204,10 +204,12 @@ async def _restore_test_by_drill(db: aiosqlite.Connection) -> dict:
     try:
         cursor = await db.execute(
             """SELECT status, completed_at, started_at, databases_tested, databases_passed, error_message
-               FROM current_restore_drills WHERE status IN ('passed', 'failed', 'limited')
+               FROM current_restore_drills WHERE provider = 'external_restic' OR status IN ('passed', 'failed', 'limited')
                ORDER BY started_at DESC, sequence DESC LIMIT 1"""
         )
         decisive = await cursor.fetchone()
+        if decisive and decisive[0] == "skipped":
+            return _step("restore_test", TODO, _clip(decisive[5]), method="drill")
         if decisive and decisive[0] == "passed":
             _status, completed_at, started_at, tested, passed, _error = decisive
             return _step(
@@ -248,6 +250,8 @@ async def _restore_test_by_verification(db: aiosqlite.Connection) -> dict:
                ORDER BY started_at DESC, rowid DESC LIMIT 1"""
         )
         decisive = await cursor.fetchone()
+        if decisive and decisive[0] == "skipped":
+            return _step("restore_test", TODO, _clip(decisive[5]), method="drill")
         if decisive and decisive[0] == "passed":
             return _step(
                 "restore_test",
@@ -326,7 +330,7 @@ async def _recovery_kit(db: aiosqlite.Connection) -> dict:
 
 async def _restore_test(db: aiosqlite.Connection) -> dict:
     """A passed drill when a drill can test something here, else a file restore test."""
-    if await get_setting(db, "restore_drill_provider") == "kopia":
+    if await get_setting(db, "restore_drill_provider") == "external_restic":
         return await _restore_test_by_drill(db)
     if not await _has_drillable_databases(db):
         return await _restore_test_by_verification(db)

@@ -573,11 +573,15 @@ async def _latest_upload(db: aiosqlite.Connection) -> str | None:
 
 async def _drill_results(db: aiosqlite.Connection, limit: int = 5000) -> list[dict]:
     cursor = await db.execute(
-        """SELECT r.container_name, r.db_type, r.db_name, r.dump_file, r.status, r.detail,
+        """SELECT r.container_name, r.db_type, r.db_name, r.dump_file,
+                  CASE WHEN d.provider = 'external_restic' AND d.status != 'passed' AND r.status = 'passed'
+                       THEN 'limited' ELSE r.status END,
+                  CASE WHEN d.provider = 'external_restic' AND d.status != 'passed' AND r.status = 'passed'
+                       THEN d.error_message ELSE r.detail END,
                   d.id, COALESCE(d.completed_at, d.started_at), d.snapshot_id
            FROM restore_drill_results r JOIN current_restore_drills d ON d.id = r.drill_id
            WHERE d.status != 'running'
-           ORDER BY d.started_at DESC, r.id DESC
+           ORDER BY d.started_at DESC, d.sequence DESC, (r.status = 'failed') DESC, r.id DESC
            LIMIT ?""",
         (limit,),
     )

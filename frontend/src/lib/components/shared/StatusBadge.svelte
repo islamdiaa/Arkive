@@ -24,6 +24,7 @@
     warning: 'bg-warning-bg text-warning',
     interrupted: 'bg-warning-bg text-warning',
     cancelled: 'bg-neutral-bg text-neutral',
+    unattempted: 'bg-neutral-bg text-neutral',
     skipped: 'bg-neutral-bg text-neutral',
     pending: 'bg-primary-bg text-primary',
     queued: 'bg-primary-bg text-primary',
@@ -38,7 +39,7 @@
     failed: 'x', error: 'x',
     limited: '!', partial: '~', warning: '!', interrupted: '!',
     cancelled: '-', skipped: '-',
-    pending: 'o', queued: 'o',
+    unattempted: '-', pending: 'o', queued: 'o',
     info: 'i', unknown: '?',
   };
 

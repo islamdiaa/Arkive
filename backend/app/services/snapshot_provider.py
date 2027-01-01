@@ -133,8 +133,9 @@ class ResticProvider:
         """Snapshots of ``target``; raises when restic fails (never [] on error)."""
         lister = getattr(self.backup_engine, "list_snapshots", None)
         if lister is None:
-            return await self.backup_engine.snapshots(target)
-        return await lister(target)
+            lister = self.backup_engine.snapshots
+        snapshots: list[dict] = await lister(target)
+        return snapshots
 
     async def read_manifest(self, snapshot: DrillSnapshot, scratch: Path) -> dict | None:
         """The dump manifest stored in the snapshot.
