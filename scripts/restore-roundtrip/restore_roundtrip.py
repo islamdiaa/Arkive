@@ -19,7 +19,8 @@ against real database servers and a real Arkive instance:
   servers that hold other data, and the data must still be there after a restart
 
 Restored dumps are loaded by running the database steps of the restore plan
-Arkive generates, so the documented commands are tested too.
+Arkive generates, so the documented commands are tested too. The set that a
+Database Export job publishes goes through the same steps and checks.
 
 Everything runs inside a throwaway Docker-in-Docker daemon, so the host's
 containers are never discovered, dumped or swept by the Arkive under test,
@@ -711,9 +712,9 @@ class Harness:
 
     # ---- the round trip ----
 
-    def run_backup(self, jobs: list[dict]) -> dict:
-        job = next(j for j in jobs if j["type"] == "full")
-        print(f"== running backup job {job['name']} ({job['id']})", flush=True)
+    def run_backup(self, jobs: list[dict], job_type: str = "full") -> dict:
+        job = next(j for j in jobs if j["type"] == job_type)
+        print(f"== running {job_type} job {job['name']} ({job['id']})", flush=True)
         started = self.api("POST", f"/api/jobs/{job['id']}/run")
         run_id = started["run_id"]
         deadline = time.monotonic() + 1800
@@ -1053,6 +1054,45 @@ class Harness:
             )
         r.note(f"line-break run message: {message[:300]}")
 
+    def verify_export(self, jobs: list[dict], plan: list[dict], pg: dict, mysql: dict, redis: dict) -> dict:
+        """A Database Export holds the same dumps as a backup, so an external
+        tool's copy of it must load with the same restore plan. Returns the job."""
+        r = self.report
+        job = next((j for j in jobs if j["type"] == "db_export"), None)
+        if job is None:  # --reuse keeps the job of an earlier run
+            body = {"name": "Export", "type": "db_export", "schedule": "0 4 * * *", "targets": [], "directories": []}
+            job = self.api("POST", "/api/jobs", body)
+        run = self.run_backup([job], "db_export")
+        ok = r.check(run["status"] == "success", "export run status is success", str(run.get("error_message")))
+        r.check(not run.get("targets"), "export uploads nothing", str(run.get("targets")))
+        if not ok:
+            return job
+        folder = Path(f"{ARKIVE_CONFIG}/exports/{job['id']}/ready/{run['id']}")
+        entries = self.manifest(folder)
+        exported = {(e["container_name"], e["db_name"]) for e in entries}
+        missing = sorted(set(self.expected_databases) - exported)
+        r.check(not missing, "export holds every database", f"missing: {missing}")
+        print("== following the restore plan with the export", flush=True)
+        for key in PG_IMAGES:
+            self.verify_postgres(key, folder, entries, plan, pg[key])
+        for key in MYSQL_IMAGES:
+            self.verify_mysql(key, folder, entries, plan, mysql[key])
+        self.verify_sqlite(folder, entries, plan)
+        self.verify_redis(folder, plan, redis)
+        return job
+
+    def verify_withheld_export(self, job: dict) -> None:
+        """A dump that fails holds the whole export back and keeps the last set."""
+        ready = self.workdir / "mnt-user" / ARKIVE_CONFIG.removeprefix("/mnt/user/") / "exports" / job["id"] / "ready"
+        before = sorted(path.name for path in ready.iterdir())
+        run = self.run_backup([job], "db_export")
+        after = sorted(path.name for path in ready.iterdir())
+        self.report.check(
+            run["status"] == "partial" and before == after and bool(before),
+            "a failed dump holds the export back and keeps the last set",
+            f"{run['status']}: {run.get('error_message')} before={before} after={after}",
+        )
+
     def run_drill(self) -> None:
         r = self.report
         print("== running a restore drill", flush=True)
@@ -1111,7 +1151,10 @@ class Harness:
         self.verify_redis(dumps_dir, plan, redis_source)
         self.remove_scratch()
         self.run_drill()
+        export_job = self.verify_export(jobs, plan, pg_source, mysql_source, redis_source)
+        self.remove_scratch()
         self.verify_line_break_names(jobs)
+        self.verify_withheld_export(export_job)
         r = self.report
         print(f"\n== {len(r.passed)} passed, {len(r.failed)} failed, {len(r.notes)} notes", flush=True)
         for line in r.failed:
