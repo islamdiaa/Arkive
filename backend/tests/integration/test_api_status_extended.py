@@ -200,6 +200,22 @@ async def test_status_marks_unraid_migration_ready_when_appdata_and_flash_are_co
     assert coverage["migration_ready"] is True
     assert coverage["warnings"] == []
 
+    # Another watched directory's exclusions keep appdata out of every backup.
+    async with aiosqlite.connect(app.state.config.db_path) as db:
+        await db.execute(
+            """INSERT INTO watched_directories (id, path, label, exclude_patterns, enabled, created_at)
+               VALUES ('parent', '/mnt/user', 'Shares', '["appdata/"]', 1, '2026-03-01T00:00:00Z')"""
+        )
+        await db.commit()
+    resp = await client.get("/api/status", headers=auth_headers(setup_data["api_key"]))
+    coverage = resp.json()["coverage"]
+    assert coverage["appdata_protected"] is False
+    assert coverage["migration_ready"] is False
+    assert coverage["protected_directories"] == ["/mnt/user"]
+    assert coverage["warnings"] == [
+        "/mnt/user/appdata is not backed up: another watched directory's exclusions cover it."
+    ]
+
 
 async def test_unchecked_target_does_not_degrade_status():
     """A target waiting for its first health check is not counted as unhealthy."""

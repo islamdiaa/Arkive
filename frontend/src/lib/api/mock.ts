@@ -15,7 +15,7 @@ const DEMO_LAST_DRILL = {
 };
 
 const DEMO_STATUS = {
-  version: '0.7.7',
+  version: '0.7.8',
   uptime_seconds: 86400,
   setup_completed: true,
   platform: 'unraid',
@@ -791,7 +791,7 @@ function _mockRecoveryKit(): any {
     'ARKIVE RECOVERY KIT',
     `Generated: ${generatedAt}`,
     'Server: tower',
-    'Arkive version: 0.7.7 (demo)',
+    'Arkive version: 0.7.8 (demo)',
     '',
     'KEEP THIS FILE SECRET. Anyone with it can read your backups.',
     '',
@@ -808,7 +808,7 @@ function _mockRecoveryKit(): any {
   return {
     generated_at: generatedAt,
     server_name: 'tower',
-    arkive_version: '0.7.7',
+    arkive_version: '0.7.8',
     encryption_password: password,
     config_keyfile: keyfile,
     targets,
@@ -819,8 +819,8 @@ function _mockRecoveryKit(): any {
 
 const DEMO_DIRECTORIES = {
   directories: [
-    { id: 'dir-appdata', path: '/mnt/user/appdata', enabled: true, size_bytes: 53687091200, last_scan: new Date(Date.now() - 3600000).toISOString() },
-    { id: 'dir-domains', path: '/mnt/user/domains', enabled: true, size_bytes: 10737418240, last_scan: new Date(Date.now() - 3600000).toISOString() },
+    { id: 'dir-appdata', label: 'Appdata', exclude_patterns: ['*.log', 'cache/'], path: '/mnt/user/appdata', enabled: true, size_bytes: 53687091200, last_scan: new Date(Date.now() - 3600000).toISOString() },
+    { id: 'dir-domains', label: 'VMs', exclude_patterns: [], path: '/mnt/user/domains', enabled: true, size_bytes: 10737418240, last_scan: new Date(Date.now() - 3600000).toISOString() },
   ],
 };
 
@@ -1085,10 +1085,34 @@ export const mockApi = {
   dumpDatabase: async (container: string, dbName: string) => { await delay(1000); return { container_name: container, db_name: dbName, db_type: 'postgres', dump_size_bytes: 52428800, integrity_check: 'ok', dump_path: `/config/dumps/${dbName}.sql`, duration_seconds: 2, status: 'success', error: null }; },
 
   listDirectories: async () => { await delay(); return DEMO_DIRECTORIES; },
-  addDirectory: async (data: any) => { await delay(500); return { ...data, id: 'dir-new-' + Date.now() }; },
-  updateDirectory: async (_id: string, data: any) => { await delay(); return data; },
-  deleteDirectory: async (_id: string) => { await delay(); return { success: true }; },
+  addDirectory: async (data: any) => {
+    await delay(500);
+    const entry = { ...data, id: 'dir-new-' + Date.now(), size_bytes: 0, last_scan: '' };
+    DEMO_DIRECTORIES.directories.push(entry);
+    return { id: entry.id, path: entry.path };
+  },
+  updateDirectory: async (id: string, data: any) => {
+    await delay();
+    const entry = DEMO_DIRECTORIES.directories.find(d => d.id === id);
+    if (entry) Object.assign(entry, data);
+    return { status: 'updated' };
+  },
+  deleteDirectory: async (id: string) => {
+    await delay();
+    DEMO_DIRECTORIES.directories = DEMO_DIRECTORIES.directories.filter(d => d.id !== id);
+    return { success: true };
+  },
   scanDirectories: async () => { await delay(1000); return { ...DEMO_DIRECTORIES, suggestions: DEMO_DIR_SUGGESTIONS, platform: 'unraid' }; },
+
+  scanDockerMounts: async () => ({ container_count: 2, mapping_verified: true, mounts: [
+    { type: 'bind', source: '/mnt/user/appdata/example', volume_name: null,
+      arkive_path: '/mnt/user/appdata/example', status: 'accessible' as const,
+      reason: 'Root readable; contents not verified', path_kind: 'directory' as const,
+      consumers: [{ container: 'example', status: 'running', destination: '/config', read_only: false, is_arkive: false }] },
+    { type: 'volume', source: '/var/lib/docker/volumes/example/_data', volume_name: 'example',
+      arkive_path: null, status: 'unavailable' as const, reason: 'No verified mount mapping into Arkive',
+      path_kind: null, consumers: [{ container: 'other', status: 'exited', destination: '/data', read_only: false, is_arkive: false }] }
+  ] }),
 
   getLogs: async () => { await delay(); return DEMO_LOGS; },
   clearLogs: async () => { await delay(); return { success: true }; },

@@ -10,6 +10,8 @@ from pathlib import Path
 
 from app.core.config import ArkiveConfig
 from app.core.security import decrypt_value, encrypt_value  # noqa: F401 (encrypt_value re-exported for callers)
+from app.services.rclone_remotes import check_remote_storage
+from app.services.repo_paths import existing_remote, rclone_remote_name
 from app.utils.redact import redact_credentials
 from app.utils.subprocess_runner import run_command
 
@@ -54,8 +56,9 @@ class CloudManager:
         """Write or update the rclone config section for a target (idempotent).
 
         ``target`` must carry the decrypted provider config under ``config``.
-        Raises RcloneConfigError if the target id or any value is unsafe, and
-        RuntimeError if the sftp password cannot be obscured.
+        Raises RcloneConfigError if the target id or any value is unsafe,
+        RemoteStorageError if an existing remote keeps its data where it would
+        be lost, and RuntimeError if the sftp password cannot be obscured.
         """
         target_type = target.get("type", "")
         target_id = str(target.get("id", ""))
@@ -63,6 +66,14 @@ class CloudManager:
 
         if target_type == "local":
             return  # Local targets don't need rclone config
+
+        if target_type == "rclone":
+            name = existing_remote(cfg)
+            async with self._config_lock:
+                if not any(line.strip() == f"[{name}]" for line in self._read_plain_config()):
+                    raise RcloneConfigError("Named remote not found in /config/rclone.conf")
+                check_remote_storage(self.rclone_config, target)
+            return  # Administrator-owned remote: never rewrite its credentials.
 
         if not _SECTION_NAME_RE.match(target_id):
             raise RcloneConfigError(f"Invalid target id for rclone section: {target_id!r}")
@@ -86,7 +97,7 @@ class CloudManager:
             return
 
         async with self._config_lock:
-            lines = self._read_config()
+            lines = self._read_plain_config()
             lines = self._remove_section(lines, target_id)
             # Keep a blank separator between sections without accumulating blanks.
             while lines and not lines[-1].strip():
@@ -110,7 +121,6 @@ class CloudManager:
     async def test_target(self, target: dict) -> dict:
         """Test connectivity to a storage target."""
         target_type = target.get("type", "")
-        target_id = target.get("id", "")
 
         if target_type == "local":
             path = target.get("config", {}).get("path", "")
@@ -122,7 +132,7 @@ class CloudManager:
         env["RCLONE_CONFIG"] = str(self.rclone_config)
 
         result = await run_command(
-            ["rclone", "lsd", f"{target_id}:"],
+            ["rclone", "lsd", f"{rclone_remote_name(target)}:"],
             env=env,
             timeout=30,
         )
@@ -139,6 +149,19 @@ class CloudManager:
         if self.rclone_config.exists():
             return self.rclone_config.read_text().splitlines()
         return []
+
+    def _read_plain_config(self) -> list[str]:
+        """The config's lines; refuses a file rclone has encrypted.
+
+        Arkive can't read the remotes in it, and a section appended to it
+        makes the whole file unreadable for rclone too.
+        """
+        lines = self._read_config()
+        if any(line.startswith("RCLONE_ENCRYPT_") for line in lines):
+            raise RcloneConfigError(
+                "/config/rclone.conf is encrypted; Arkive needs it without a configuration password"
+            )
+        return lines
 
     def _write_config(self, lines: list[str]) -> None:
         """Atomically replace rclone.conf (temp file created 0600, then os.replace).

@@ -2,15 +2,20 @@
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 
 import aiosqlite
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.core.activity import log_activity
 from app.core.dependencies import get_db, require_auth
+from app.core.platform import Platform
+from app.core.security import decrypt_config
 from app.models.discovery import DirectoryCreate
+from app.services.mount_discovery import scan_mounts
+from app.services.repo_paths import build_repo_path
 
 router = APIRouter(prefix="/directories", tags=["directories"], dependencies=[Depends(require_auth)])
 
@@ -275,7 +280,7 @@ async def scan_directories(db: aiosqlite.Connection = Depends(get_db)):
     # media/isos here, as they should go through the normal skip-name and
     # media-dominated filtering in the dynamic discovery pass.
     known_paths: dict[str, tuple[str, str, list[str]]] = {
-        "/mnt/user/appdata": ("Appdata", "critical", ["*.log", "cache/", "thumbs/"]),
+        "/mnt/user/appdata": ("Appdata", "critical", ["cache/", "thumbs/"]),
         "/mnt/user/system/docker": ("Docker", "recommended", []),
         "/mnt/user/domains": ("VMs", "recommended", []),
     }
@@ -355,15 +360,15 @@ async def scan_directories(db: aiosqlite.Connection = Depends(get_db)):
                 if name.lower() == "appdata":
                     priority = "critical"
                     reason = "Container configuration data"
-                    excludes = ["*.log", "cache/", "thumbs/"]
+                    excludes = ["cache/", "thumbs/"]
                 elif size < SMALL_DIR_THRESHOLD:
                     priority = "recommended"
                     reason = f"Small directory ({_human_size(size)})"
-                    excludes = ["*.log"]
+                    excludes = []
                 else:
                     priority = "optional"
                     reason = f"Large directory ({_human_size(size)})"
-                    excludes = ["*.log", "cache/"]
+                    excludes = ["cache/"]
 
                 label = name.replace("-", " ").replace("_", " ").title()
 
@@ -418,3 +423,27 @@ async def scan_directories(db: aiosqlite.Connection = Depends(get_db)):
         "suggestions": suggestions,
         "platform": platform.value,
     }
+
+
+@router.get("/docker-mounts")
+async def docker_mounts(request: Request, db: aiosqlite.Connection = Depends(get_db)):
+    """Inventory only: no watched directories are created or changed."""
+    docker = getattr(request.app.state, "docker_client", None)
+    if docker is None:
+        raise HTTPException(503, "Docker mount discovery unavailable")
+    config = request.app.state.config
+    protected = [str(config.config_dir), "/cache", "/backups"]
+    try:
+        cursor = await db.execute("SELECT id, type, config FROM storage_targets WHERE type = 'local'")
+        for row in await cursor.fetchall():
+            target_config = decrypt_config(row[2], str(config.config_dir))
+            protected.append(build_repo_path({"id": row[0], "type": row[1], "config": target_config}))
+        discovery = getattr(request.app.state, "discovery", None)
+        platform = getattr(request.app.state, "platform", None)
+        rewrite_path = (
+            discovery._rewrite_path if discovery is not None and platform in (Platform.UNRAID, "unraid") else None
+        )
+        return await asyncio.to_thread(scan_mounts, docker, protected, rewrite_path)
+    except Exception:
+        logging.getLogger(__name__).exception("Docker mount inventory failed")
+        raise HTTPException(503, "Docker mount inventory failed; no complete inventory is available") from None

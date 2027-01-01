@@ -1,6 +1,7 @@
 """DB dumper hardening: exit codes, truncation, naming collisions, cleanup."""
 
 import os
+import sqlite3
 import time
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +17,12 @@ PG_OK = (
     + b"x" * 200
     + b"\n--\n-- PostgreSQL database dump complete\n--\n\n"
 )
+
+
+def _empty_database(path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t (a)")
+    conn.close()
 
 
 def _dumper(tmp_path):
@@ -172,9 +179,7 @@ class TestSqliteIntegrity:
 
         async def fake_run(cmd, **kwargs):
             if ".backup" in cmd[-1]:
-                dest = cmd[-1].split(" ", 1)[1].strip("'")
-                with open(dest, "wb") as f:
-                    f.write(b"SQLite format 3\x00" + b"\x00" * 100)
+                _empty_database(cmd[-1].split(" ", 1)[1].strip("'"))
                 return CommandResult(0, "", "", 0.1, "")
             if cmd[-1].startswith("PRAGMA integrity_check"):
                 return CommandResult(0, "", "Error: in prepare, no such collation sequence: icu_root", 0.1, "")
