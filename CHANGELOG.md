@@ -9,6 +9,18 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
+Arkive 0.8.0 can export database dumps for another backup tool, back up to an rclone remote you already have, and follow the exclusions of your watched directories.
+
+**Check your exclusions before you upgrade.** Until now Arkive saved the exclusions of a watched directory and did not use them. From 0.8.0 on they apply, and files that match are no longer in new snapshots. The sets that Arkive itself used to suggest are cleared during the upgrade if you never changed them. Everything else you typed stays and takes effect: look at Settings → Directories. Older snapshots do not change.
+
+Upgrade by recreating the container with the same `/config` volume. The database is migrated on the first start, so keep a copy of `/config/arkive.db` if you may want to go back. Upgrading was tested from 0.2.4, 0.7.7 and 0.7.8.
+- A run can now end **partial** where it ended in success before: when a container can't be scanned, when an exclusion is not valid, or when an exclusion covers a folder that a job names.
+- Database exports are not encrypted. They stay in `/config/exports` until your own tool picks them up, and they do not count as a backup in Arkive.
+
+Thanks to [rotragit](https://github.com/rotragit) for exclusions, rclone remotes, `DOCKER_HOST` and the mount inventory, and to [rusahu](https://github.com/rusahu) for database exports and the export-only setup.
+
 ### Added
 - Choose Database exports only during setup to schedule local exports without a storage target or watched directories.
 - Database Export jobs publish validated local dumps and a manifest for external backup tools, without uploading to a repository.
@@ -424,7 +436,8 @@ If you run 0.2.x on a network others can reach, upgrade.
 ### Added
 - First public release: discovery of Docker containers and their databases with app profiles; dumps of PostgreSQL, MariaDB/MySQL, MongoDB, SQLite and Redis; encrypted restic snapshots of the dumps, watched directories and Unraid flash configuration on local disk, Backblaze B2, S3-compatible, Wasabi, SFTP, Google Drive and Dropbox targets; cron schedules and retention; notifications; a snapshot browser, granular restore and a restore-plan PDF; a setup wizard, dashboard, REST API and CLI.
 
-[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.7.8...HEAD
+[Unreleased]: https://github.com/islamdiaa/Arkive/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/islamdiaa/Arkive/compare/v0.7.8...v0.8.0
 [0.7.8]: https://github.com/islamdiaa/Arkive/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/islamdiaa/Arkive/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/islamdiaa/Arkive/compare/v0.7.5...v0.7.6
