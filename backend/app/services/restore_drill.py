@@ -1769,7 +1769,12 @@ class RestoreDrillEngine:
             all=True, filters={"label": DRILL_LABEL}, ignore_removed=True
         ):
             labels = getattr(container, "labels", None) or {}
-            if self._current_drill_id and labels.get(DRILL_LABEL) == self._current_drill_id:
+            # Look at the label itself too. A proxy in front of the Docker API
+            # that drops the filter returns every container on the server, and
+            # the removal below is forced.
+            if DRILL_LABEL not in labels:
+                continue
+            if self._current_drill_id and labels[DRILL_LABEL] == self._current_drill_id:
                 continue
             self._remove_container(container)
             removed += 1
