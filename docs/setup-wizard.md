@@ -75,6 +75,8 @@ Deleting a Database Export job leaves its unencrypted dumps in `/config/exports/
 
 If a database disappears, check discovery and exclusions. Arkive holds back new sets for 30 days from the last successful export unless you explicitly exclude that database. After 30 days, the remaining databases can publish together. Failed dumps, unexpected shrinkage and empty exports still block publication.
 
+A stopped container holds the export back too, because its database can't be dumped. Start the container, or exclude its databases on the Databases page if you no longer need them.
+
 Exports cover databases only. The external tool handles encryption, retention and restore tests. An export does not count as an uploaded snapshot or offsite copy.
 
 ## Step 5: Directories to watch
