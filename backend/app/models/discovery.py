@@ -18,6 +18,8 @@ class DiscoveredContainer(BaseModel):
     # Coverage problems found while scanning (e.g. Postgres databases could not
     # be listed, so only the configured one is backed up). Not persisted.
     warnings: list[str] = []
+    # The scan of this container failed: its databases are unknown, not absent.
+    scan_failed: bool = False
 
 
 class DiscoveredDatabase(BaseModel):

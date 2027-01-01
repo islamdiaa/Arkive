@@ -21,6 +21,7 @@ import http.server
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -56,6 +57,7 @@ def own_container_id() -> str:
 
 
 def container(cid: str, name: str, mounts: list[dict] | None, state: str = "running") -> dict:
+    # Env is null for an image that defines no variables.
     return {
         "Id": cid,
         "Name": f"/{name}",
@@ -78,7 +80,11 @@ CONTAINERS = {
     OWN: container(OWN, "arkive", [bind("/host/data", "/data")]),
     "a" * 64: container("a" * 64, "app", [bind("/host/data/app", "/config"), bind("/host/other", "/other")]),
     "b" * 64: container("b" * 64, "stopped", None, "exited"),
+    # Two containers with a database, in folders that Arkive sees under the same path.
+    "c" * 64: container("c" * 64, "notes", [bind("/data/apps/notes", "/config")]),
+    "e" * 64: container("e" * 64, "books", [bind("/data/apps/books", "/config")]),
 }
+DATABASES = {"notes/notes.db": 3000, "books/books.db": 40}
 
 
 class DockerApi(http.server.BaseHTTPRequestHandler):
@@ -118,9 +124,16 @@ class DockerApi(http.server.BaseHTTPRequestHandler):
 class App:
     def __init__(self) -> None:
         self.key = ""
-        env = {**os.environ, "DOCKER_HOST": f"tcp://127.0.0.1:{DOCKER_PORT}"}
+        self.env = {
+            **os.environ,
+            "DOCKER_HOST": f"tcp://127.0.0.1:{DOCKER_PORT}",
+            "ARKIVE_USER_SHARES_PATH": str(DATA),
+        }
+        self.start()
+
+    def start(self) -> None:
         command = [sys.executable, "-m", "uvicorn", "app.main:app", "--port", "8200"]
-        self.process = subprocess.Popen(command, env=env, stdout=LOG.open("w"), stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen(command, env=self.env, stdout=LOG.open("a"), stderr=subprocess.STDOUT)
         for _ in range(60):
             try:
                 urllib.request.urlopen(f"{URL}/api/status", timeout=2)
@@ -141,6 +154,10 @@ class App:
                 return response.status, json.loads(response.read() or b"null")
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode()
+
+    def kill(self) -> None:
+        self.process.kill()
+        self.process.wait()
 
     def run_job(self, job_id: str) -> dict:
         status, started = self.call("POST", f"/jobs/{job_id}/run")
@@ -180,13 +197,19 @@ def create_data() -> None:
         path.write_text(name)
     for name in ("backups", "vault"):
         (DATA / name).mkdir()
+    for name, rows in DATABASES.items():
+        path = DATA / "apps" / name
+        path.parent.mkdir(parents=True)
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+            db.executemany("INSERT INTO t (v) VALUES (?)", [("x" * 300,) for _ in range(rows)])
 
 
 def check_docker_host(app: App) -> None:
     check("the app starts with DOCKER_HOST and no socket", not Path("/var/run/docker.sock").exists())
     status, inventory = app.call("GET", "/directories/docker-mounts")
     mounts = {m["source"]: m for m in inventory["mounts"]} if status == 200 else {}
-    check("mount inventory skips a vanished container", status == 200 and inventory["container_count"] == 3, inventory)
+    check("mount inventory skips a vanished container", status == 200 and inventory["container_count"] == 5, inventory)
     check(
         "a mapped mount is accessible, an unmapped one is not",
         mounts.get("/host/data/app", {}).get("arkive_path") == f"{DATA}/app"
@@ -268,6 +291,94 @@ def check_remotes_and_exclusions(app: App) -> None:
     check("deleting a target keeps the remote", status == 200 and RCLONE_CONF.read_text() == original, answer)
 
 
+def check_exports(app: App) -> None:
+    time.sleep(1)  # the API lists the newest job first; the export has to be newer than the setup's jobs
+    body = {"name": "Export", "type": "db_export", "schedule": "0 5 * * *", "targets": [], "directories": []}
+    status, job = app.call("POST", "/jobs", body)
+    check("export job created", status == 201, job)
+    root = CONFIG / "exports" / job["id"]
+    ready = root / "ready"
+
+    def sets() -> list[Path]:
+        return sorted(path for path in ready.iterdir() if (path / "arkive-dumps-manifest.json").is_file())
+
+    run = app.run_job(job["id"])
+    check("the export succeeds and uploads nothing", run["status"] == "success" and not run["targets"], run)
+    names = {d["container_name"] for d in run.get("databases", []) if d["status"] == "success"}
+    check("both databases are found and dumped", names == {"notes", "books"}, run)
+
+    # What the guide tells people to do with it: an external tool copies "ready".
+    env = {**os.environ, "RESTIC_REPOSITORY": "/tmp/external", "RESTIC_PASSWORD": "external"}
+    for command in (["init"], ["backup", str(ready)], ["restore", "latest", "--target", "/tmp/restored"]):
+        subprocess.run(["restic", "--quiet", *command], env=env, check=True, stdout=subprocess.DEVNULL)
+    rows = set()
+    for path in Path("/tmp/restored").rglob("*"):
+        if path.is_file() and path.suffix != ".json":
+            db = sqlite3.connect(path)
+            check(f"restored {path.name} is intact", db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
+            rows.add(db.execute("SELECT count(*) FROM t").fetchone()[0])
+    check("the external copy holds every row", rows == set(DATABASES.values()), rows)
+
+    before = {run["id"] for run in app.call("GET", "/jobs/runs")[1]["items"]}
+    command = [sys.executable, "-m", "app.cli", "--api-key", app.key, "--url", URL, "backup", "--now"]
+    cli = subprocess.run(command, env=app.env, capture_output=True, text=True)
+    for _ in range(60):
+        time.sleep(1)
+        started = [run for run in app.call("GET", "/jobs/runs")[1]["items"] if run["id"] not in before]
+        if started and started[0]["status"] != "running":
+            break
+    kinds = [run["job_type"] for run in started]
+    check(
+        "'arkive backup --now' starts a backup, not the export", len(kinds) == 1 and kinds != ["db_export"], cli.stdout
+    )
+
+    # Every state that an interrupted clean-up can leave behind.
+    for folder in (root / ".staging", root / ".pruning"):
+        for state in ("half deleted", "only the marker", "empty"):
+            folder.mkdir()
+            if state != "empty":
+                (folder / ".arkive-export").touch()
+            if state == "half deleted":
+                (folder / "0123abcd").mkdir()
+                (folder / "0123abcd" / "part.db").write_text("x")
+            run = app.run_job(job["id"])
+            recovered = run["status"] == "success" and len(sets()) == 2 and not folder.exists()
+            check(f"the next export recovers from {folder.name} ({state})", recovered, run)
+    for wait in (0.5, 1.5):
+        app.call("POST", f"/jobs/{job['id']}/run")
+        time.sleep(wait)
+        app.kill()
+        whole = len(sets()) == len([path for path in ready.iterdir() if not path.name.startswith(".")])
+        app.start()
+        run = app.run_job(job["id"])
+        check(
+            f"killed after {wait} s: only whole sets, the next export works", whole and run["status"] == "success", run
+        )
+
+    gone = CONTAINERS.pop("e" * 64)
+    kept = sets()
+    run = app.run_job(job["id"])
+    held = run["status"] == "partial" and "books" in run["error_message"] and sets() == kept
+    check("a vanished database holds the export back and is named", held, run)
+    CONTAINERS["e" * 64] = gone
+    status, answer = app.call("DELETE", f"/jobs/{job['id']}")
+    check("deleting the job keeps the files", status == 200 and str(root) in str(answer) and sets() == kept, answer)
+
+
+def check_failed_scan(app: App) -> None:
+    """A container that can't be read must not drop out of the backup unnoticed."""
+    job = next(j["id"] for j in app.call("GET", "/jobs")[1]["items"] if j["type"] == "full")
+    mounts = CONTAINERS["c" * 64]["Mounts"]
+    CONTAINERS["c" * 64]["Mounts"] = [None]
+    run = app.run_job(job)
+    CONTAINERS["c" * 64]["Mounts"] = mounts
+    named = "container notes could not be scanned" in (run["error_message"] or "")
+    check("a container that can't be scanned is named, the run is partial", run["status"] == "partial" and named, run)
+    check("its last dump stays", any("notes" in path.name for path in (CONFIG / "dumps").iterdir()))
+    run = app.run_job(job)
+    check("the next run is clean again", run["status"] == "success", run)
+
+
 def main() -> int:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", DOCKER_PORT), DockerApi)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -284,6 +395,8 @@ def main() -> int:
             app.call("PUT", f"/settings/{setting}", {"value": "1000000"})
         check_docker_host(app)
         check_remotes_and_exclusions(app)
+        check_exports(app)
+        check_failed_scan(app)
         log = LOG.read_text()
         check("no traceback in the app's log", "Traceback" not in log, log[log.rfind("Traceback") :])
     finally:
