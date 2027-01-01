@@ -313,9 +313,10 @@ export interface BackupFreshness {
 }
 
 // ── Restore drills ──
-export type DrillStatus = 'running' | 'passed' | 'failed' | 'skipped';
+export type DrillStatus = 'limited' | 'running' | 'passed' | 'failed' | 'skipped';
 
 export interface LastDrill {
+  provider?: 'restic' | 'external_restic';
   id: string;
   status: DrillStatus | string;
   started_at: string | null;
@@ -325,11 +326,39 @@ export interface LastDrill {
   databases_failed: number;
 }
 
-export interface RestoreDrill extends LastDrill {
+export interface DrillSnapshot {
+  snapshot_id: string | null;
+  snapshot_at?: string | null;
+  export_run?: string | null;
+  export_at?: string | null;
+}
+
+export interface LocationCheck extends DrillSnapshot {
+  location_key: string;
+  target_name: string;
+  status: string;
+  error_message: string | null;
+}
+
+export interface DrillLocation extends LocationCheck {
+  repository_id?: string;
+  repository_verified?: boolean;
+  databases_tested: number;
+  databases_passed: number;
+  databases_failed: number;
+  results?: RestoreDrillResult[];
+}
+
+export interface RestoreDrill extends LastDrill, DrillSnapshot {
+  locations?: DrillLocation[];
+  source_tag?: string;
+  source_host?: string;
+  repository_id?: string;
+  source?: string;
+  export_path?: string;
   trigger: string;
   target_id: string | null;
   target_name: string | null;
-  snapshot_id: string | null;
   duration_seconds: number | null;
   error_message: string | null;
 }

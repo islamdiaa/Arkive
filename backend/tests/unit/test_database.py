@@ -242,6 +242,9 @@ async def test_run_migrations_cli_command(tmp_path):
 async def test_migration_10_clears_only_exact_legacy_suggestion_sets(db_path, monkeypatch):
     from app.core.database import MIGRATIONS, init_db, run_migrations
 
+    for version in list(MIGRATIONS):
+        if version > 10:
+            monkeypatch.delitem(MIGRATIONS, version)
     await init_db(db_path)
     with monkeypatch.context() as legacy:
         legacy.delitem(MIGRATIONS, 10)
@@ -281,4 +284,30 @@ async def test_migration_10_clears_only_exact_legacy_suggestion_sets(db_path, mo
     assert await run_migrations(db_path) == 0
     async with aiosqlite.connect(db_path) as db:
         cursor = await db.execute("SELECT exclude_patterns FROM watched_directories WHERE id = '0'")
+        assert (await cursor.fetchone())[0] == '["*.log"]'
+
+
+@pytest.mark.asyncio
+async def test_migration_11_preserves_restic_history_and_explicit_exclusions(db_path, monkeypatch):
+    from app.core.database import MIGRATIONS, init_db, run_migrations
+
+    await init_db(db_path)
+    with monkeypatch.context() as legacy:
+        for version in list(MIGRATIONS):
+            if version > 10:
+                legacy.delitem(MIGRATIONS, version)
+        await run_migrations(db_path)
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute("INSERT INTO restore_drills (id, status) VALUES ('old', 'passed')")
+        await db.execute(
+            "INSERT INTO watched_directories (id, path, label, exclude_patterns) VALUES ('d', '/data', 'Data', ?)",
+            ('["*.log"]',),
+        )
+        await db.commit()
+
+    await run_migrations(db_path)
+    async with aiosqlite.connect(db_path) as db:
+        cursor = await db.execute("SELECT id, status, provider FROM current_restore_drills")
+        assert await cursor.fetchall() == [("old", "passed", "restic")]
+        cursor = await db.execute("SELECT exclude_patterns FROM watched_directories WHERE id = 'd'")
         assert (await cursor.fetchone())[0] == '["*.log"]'

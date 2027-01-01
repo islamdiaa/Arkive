@@ -36,6 +36,10 @@ on:
       - "backend/app/services/orchestrator.py"
       - "backend/app/services/redis_swap.py"
       - "backend/app/services/restore_drill.py"
+      - "backend/app/services/external_restic.py"
+      - "backend/app/services/external_snapshot.py"
+      - "backend/app/services/snapshot_provider.py"
+      - "backend/app/services/repo_paths.py"
       - "backend/app/services/restore_plan.py"
       - "backend/app/services/sqlite_checks.py"
       - "profiles/**"
@@ -84,6 +88,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=release-tests
           build-args: |
             APT_REFRESH=${{ steps.day.outputs.day }}
+
+      - name: Verify external Restic drills against local and rclone copies
+        run: docker run --rm --network none -i "$IMAGE" python - < scripts/restore-roundtrip/external_restic.py
 
       - name: Save the image
         run: docker save "$IMAGE" | gzip > arkive-image.tar.gz

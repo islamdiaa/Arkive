@@ -21,9 +21,11 @@ from pydantic import BaseModel
 from app.core.activity import log_activity
 from app.core.dependencies import get_cloud_manager, get_config, get_db, get_event_bus, require_auth
 from app.core.security import decrypt_config, decrypt_value, encrypt_config, encrypt_value, is_encrypted
+from app.services.external_restic import ExternalResticSettings, load_profile
 from app.services.freshness import ping_heartbeat
 from app.services.recovery_kit import build_recovery_kit
 from app.services.settings_store import DEFAULTS, get_setting, set_setting
+from app.services.snapshot_provider import DrillRepositoryError
 from app.utils.cron import next_fire_times, schedule_problem
 from app.utils.directory_excludes import clear_legacy_suggested_patterns, normalize_directory_patterns
 
@@ -39,10 +41,12 @@ _BANDWIDTH_RE = re.compile(r"^([1-9]\d*)?$")
 SENSITIVE_KEYS = {"api_key_hash", "restic_password", "encryption_password"}
 SENSITIVE_PATTERNS = ["key_hash", "password", "secret", "token", "credential"]
 REDACTED = "********"
+_PROFILE_KEYS = ("external_restic_primary", "external_restic_secondary")
+_IDENTITY_KEY = "external_restic_identity"
 # Left out of config export, and skipped on import. setup_checklist_dismissed_at
 # (app.api.setup_checklist.DISMISSED_SETTING) belongs to one server: imported
 # onto a rebuilt one it would hide that server's setup checklist.
-EXPORT_EXCLUDED_KEYS = {"api_key_hash", "setup_checklist_dismissed_at"}
+EXPORT_EXCLUDED_KEYS = {"api_key_hash", "setup_checklist_dismissed_at", _IDENTITY_KEY}
 
 
 def _is_sensitive(key: str, encrypted: int) -> bool:
@@ -74,7 +78,7 @@ _BOUNDED_INT_KEYS = {
     "dump_shrink_min_mb": (0, 1024 * 1024),
 }
 _BOOL_KEYS = {"restore_drill_enabled"}
-_CHOICE_KEYS = {"dump_compression": {"none", "gzip"}}
+_CHOICE_KEYS = {"restore_drill_provider": {"restic", "external_restic"}, "dump_compression": {"none", "gzip"}}
 _HTTP_URL_RE = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 
 
@@ -94,6 +98,11 @@ def _validate_setting_value(key: str, value) -> str:
     if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
         raise HTTPException(status_code=422, detail=f"Invalid value for '{key}': control characters are not allowed")
 
+    if key in ExternalResticSettings.model_fields:
+        try:
+            ExternalResticSettings.validate_setting(key, text)
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"Invalid external Restic setting: {key}") from None
     if key == "timezone":
         try:
             import zoneinfo
@@ -153,6 +162,48 @@ def _validate_setting_value(key: str, value) -> str:
     return text
 
 
+async def _validate_and_pin_external_settings(db: aiosqlite.Connection, changes: dict[str, str]) -> None:
+    """Validate partial writes against the same settings that will be committed."""
+    if (
+        not changes.keys() & ExternalResticSettings.model_fields.keys()
+        and changes.get("restore_drill_provider") != "external_restic"
+    ):
+        return
+
+    await db.execute("BEGIN IMMEDIATE")
+    cursor = await db.execute("SELECT key, value FROM settings WHERE key GLOB 'external_restic_*'")
+    stored = {row["key"]: row["value"] for row in await cursor.fetchall()}
+    try:
+        settings = ExternalResticSettings.model_validate(
+            {key: changes.get(key, stored.get(key, DEFAULTS[key])) for key in ExternalResticSettings.model_fields}
+        )
+    except ValueError:
+        raise HTTPException(422, "Select distinct profiles and specify an exact tag and absolute export path") from None
+    try:
+        profiles = [load_profile(key) for key in settings.locations]
+    except DrillRepositoryError:
+        raise HTTPException(422, "A selected external Restic profile is missing or invalid") from None
+    if len({profile.repository for profile in profiles}) != len(profiles):
+        raise HTTPException(422, "Select profiles pointing to distinct repository locations")
+
+    # Partial edits cannot silently re-pin a different repository at an untouched location.
+    try:
+        previous = json.loads(stored.get(_IDENTITY_KEY, "[]"))
+    except (ValueError, TypeError):
+        previous = []
+    ids = [profile.repository_id for profile in profiles]
+    for index, repository_id in enumerate(ids):
+        if _PROFILE_KEYS[index] not in changes and (
+            not isinstance(previous, list) or index >= len(previous) or previous[index] != repository_id
+        ):
+            raise HTTPException(422, "External Restic repository identity changed. Check and reselect the profiles.")
+    if changes.keys() & _PROFILE_KEYS:
+        await db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (_IDENTITY_KEY, json.dumps(ids, separators=(",", ":"))),
+        )
+
+
 async def _reload_drill_job(request: Request) -> None:
     """Re-register the restore drill system job after its settings changed."""
     scheduler = getattr(request.app.state, "scheduler", None)
@@ -195,6 +246,8 @@ async def get_settings(db: aiosqlite.Connection = Depends(get_db)):
     values: dict[str, str] = {}
     for row in rows:
         key = row["key"]
+        if key == _IDENTITY_KEY:
+            continue
         sensitive = _is_sensitive(key, row["encrypted"])
         values[key] = row["value"]
         items.append(
@@ -231,6 +284,13 @@ async def get_settings(db: aiosqlite.Connection = Depends(get_db)):
         "heartbeat_url": values.get("heartbeat_url", DEFAULTS["heartbeat_url"]),
         "stale_backup_hours": _int_setting(values, "stale_backup_hours", 0),
         "dump_compression": values.get("dump_compression", DEFAULTS["dump_compression"]),
+        "restore_drill_provider": values.get("restore_drill_provider", "restic"),
+        **{
+            key: _int_setting(values, key, int(DEFAULTS[key]))
+            if key.endswith("_hours")
+            else values.get(key, DEFAULTS[key])
+            for key in ExternalResticSettings.model_fields
+        },
         "restore_drill_enabled": values.get("restore_drill_enabled", DEFAULTS["restore_drill_enabled"]) == "true",
         "restore_drill_schedule": values.get("restore_drill_schedule", DEFAULTS["restore_drill_schedule"]),
         "restore_drill_max_databases": _int_setting(
@@ -285,6 +345,8 @@ WRITABLE_SETTINGS = {
     "heartbeat_url",
     "stale_backup_hours",
     "dump_compression",
+    "restore_drill_provider",
+    *ExternalResticSettings.model_fields,
     "restore_drill_enabled",
     "restore_drill_schedule",
     "restore_drill_max_databases",
@@ -295,6 +357,7 @@ WRITABLE_SETTINGS = {
 # Settings whose change must re-register the restore drill system job.
 _DRILL_SCHEDULE_KEYS = {"restore_drill_enabled", "restore_drill_schedule"}
 READONLY_SETTINGS = {
+    _IDENTITY_KEY,
     "api_key_hash",
     "api_key",
     "encryption_password",
@@ -338,6 +401,7 @@ async def update_settings_bulk(
 
     cleaned = {key: _validate_setting_value(key, value) for key, value in settings_payload.items()}
 
+    await _validate_and_pin_external_settings(db, cleaned)
     for key, value in cleaned.items():
         encrypted = 1 if _is_sensitive(key, 0) else 0
 
@@ -397,6 +461,7 @@ async def update_setting(
         )
 
     body.value = _validate_setting_value(key, body.value)
+    await _validate_and_pin_external_settings(db, {key: body.value})
 
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     encrypted = 1 if _is_sensitive(key, 0) else 0
@@ -865,9 +930,14 @@ async def import_config(
                 directory["exclude_patterns"] = []
 
     # --- Settings ---
+    imported_settings: dict[str, tuple[str, int]] = {}
+    invalid_external = False
     for setting in _section("settings"):
         key = setting.get("key")
         if not isinstance(key, str) or not key or key in EXPORT_EXCLUDED_KEYS:
+            continue
+        if key.startswith("external_restic_") and key not in ExternalResticSettings.model_fields:
+            warnings.append("Skipped an unknown external Restic setting")
             continue
         # Block importing protected/readonly settings to prevent privilege escalation
         if key in READONLY_SETTINGS:
@@ -879,11 +949,24 @@ async def import_config(
         try:
             val_str = _validate_setting_value(key, setting.get("value"))
         except HTTPException as exc:
+            if key in ExternalResticSettings.model_fields or key == "restore_drill_provider":
+                invalid_external = True
             logger.warning("Config import: skipping invalid setting '%s': %s", key, exc.detail)
             warnings.append(f"Skipped setting '{key}': {exc.detail}")
             continue
-        encrypted = 1 if setting.get("encrypted", False) else 0
+        imported_settings[key] = (val_str, int(bool(setting.get("encrypted"))))
 
+    if not invalid_external:
+        try:
+            await _validate_and_pin_external_settings(db, {key: value for key, (value, _) in imported_settings.items()})
+        except HTTPException as exc:
+            warnings.append(f"Skipped external Restic settings: {exc.detail}")
+            invalid_external = True
+    if invalid_external:
+        for key in (*ExternalResticSettings.model_fields, "restore_drill_provider"):
+            imported_settings.pop(key, None)
+
+    for key, (val_str, encrypted) in imported_settings.items():
         cursor = await db.execute("SELECT key FROM settings WHERE key = ?", (key,))
         existing = await cursor.fetchone()
         if existing:

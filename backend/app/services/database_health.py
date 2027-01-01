@@ -572,12 +572,29 @@ async def _latest_upload(db: aiosqlite.Connection) -> str | None:
 
 
 async def _drill_results(db: aiosqlite.Connection, limit: int = 5000) -> list[dict]:
+    # The flat result rows lose the location when two copies contain the same dump.
+    # External drills retain each result alongside its own snapshot in locations.
     cursor = await db.execute(
-        """SELECT r.container_name, r.db_type, r.db_name, r.dump_file, r.status, r.detail,
-                  d.id, COALESCE(d.completed_at, d.started_at), d.snapshot_id
-           FROM restore_drill_results r JOIN restore_drills d ON d.id = r.drill_id
-           WHERE d.status != 'running'
-           ORDER BY d.started_at DESC, r.id DESC
+        """WITH results AS (
+               SELECT r.container_name, r.db_type, r.db_name, r.dump_file, r.status, r.detail,
+                      d.id, COALESCE(d.completed_at, d.started_at) AS at, d.snapshot_id,
+                      d.started_at, d.sequence, 0 AS location_index, r.id AS result_index
+               FROM restore_drill_results r JOIN current_restore_drills d ON d.id = r.drill_id
+               WHERE d.provider = 'restic' AND d.status != 'running'
+               UNION ALL
+               SELECT r.value ->> 'container_name', r.value ->> 'db_type', r.value ->> 'db_name', r.value ->> 'dump_file',
+                      CASE WHEN d.status != 'passed' AND r.value ->> 'status' = 'passed'
+                           THEN 'limited' ELSE r.value ->> 'status' END,
+                      CASE WHEN d.status != 'passed' AND r.value ->> 'status' = 'passed'
+                           THEN d.error_message ELSE r.value ->> 'detail' END,
+                      d.id, COALESCE(d.completed_at, d.started_at), loc.value ->> 'snapshot_id',
+                      d.started_at, d.sequence, loc.key, r.key
+               FROM current_restore_drills d, json_each(d.locations) loc, json_each(loc.value, '$.results') r
+               WHERE d.provider = 'external_restic' AND d.status != 'running'
+           )
+           SELECT container_name, db_type, db_name, dump_file, status, detail, id, at, snapshot_id
+           FROM results
+           ORDER BY started_at DESC, sequence DESC, (status = 'failed') DESC, location_index DESC, result_index DESC
            LIMIT ?""",
         (limit,),
     )
@@ -588,7 +605,7 @@ async def _drill_results(db: aiosqlite.Connection, limit: int = 5000) -> list[di
 
 def _last_drill(drills: list[dict]) -> dict | None:
     """Newest passed/failed result; else the newest skip (why it is never tested)."""
-    chosen = next((d for d in drills if d["status"] in ("passed", "failed")), None)
+    chosen = next((d for d in drills if d["status"] in ("passed", "failed", "limited")), None)
     chosen = chosen or (drills[0] if drills else None)
     if chosen is None:
         return None
@@ -675,6 +692,8 @@ def _health(known: _Known, policy: ShrinkPolicy, since: str | None, latest_uploa
             )
         if last_drill and last_drill["status"] == "failed":
             issues.append("Last restore drill failed")
+        elif last_drill and last_drill["status"] == "limited":
+            issues.append("Last restore drill had limited SQLite verification")
         # A run that is still going uploads after it dumps.
         if last_success and last_success.run_status != "running":
             if restorable_as_of is None:

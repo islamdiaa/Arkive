@@ -1,7 +1,7 @@
 """Restore drills: prove database dumps restore FROM the backup repository.
 
 Weekly verification only inspects the dump files sitting on local disk. A
-drill goes further: it restores dumps out of a snapshot with restic and loads
+drill retrieves selected dumps from a repository snapshot and loads
 them into a database instance, the way a real disaster recovery would.
 
 - SQLite dumps are opened read-only and must pass ``PRAGMA integrity_check``.
@@ -31,7 +31,7 @@ import tarfile
 import time
 import uuid
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,21 +41,27 @@ import aiosqlite
 
 from app.core.activity import log_activity
 from app.core.config import ArkiveConfig
-from app.core.security import decrypt_config
 from app.services import sqlite_checks
-from app.services.backup_engine import ResticError
 from app.services.db_dumper import dump_prefix, mysql_login_refused
+from app.services.external_restic import ExternalResticProvider, ExternalResticSettings, load_profile
+from app.services.external_snapshot import ExternalSnapshotProvider, scratch_root
 from app.services.lock_manager import BackupLockManager
 from app.services.mysql_accounts import ACCOUNTS_DB_NAME, ACCOUNTS_KIND
-from app.services.settings_store import get_int_setting
+from app.services.settings_store import DEFAULTS, get_int_setting
+from app.services.snapshot_provider import DUMP_MANIFEST_NAME as DUMP_MANIFEST_NAME
+from app.services.snapshot_provider import MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from app.services.snapshot_provider import (
+    DrillRepositoryError,
+    DrillSnapshot,
+    NoDrillSnapshot,
+    ResticProvider,
+    SnapshotProvider,
+)
 from app.utils.mounts import host_path_for, running_in_container
 from app.utils.redact import redact_credentials
 
 logger = logging.getLogger("arkive.restore_drill")
 
-# Written into the dump directory by DBDumper (read here as plain JSON so this
-# module doesn't depend on the dumper's import surface).
-DUMP_MANIFEST_NAME = "arkive-dumps-manifest.json"
 DRILL_LABEL = "arkive.drill"
 DRILL_DIR_PREFIX = "drill-"
 # Ownership marker written into every drill scratch dir; the startup sweep only
@@ -67,7 +73,6 @@ MIB = 1024 * 1024
 # Without a host path for the restore dir, the drill database lives in
 # Docker's own storage (docker.img on Unraid), so only small dumps are drilled.
 NO_HOST_PATH_MAX_BYTES = 512 * MIB
-MAX_MANIFEST_BYTES = 16 * MIB
 
 SQL_SERVER_TYPES = frozenset({"postgres", "mariadb", "mysql"})
 DRILLABLE_TYPES = SQL_SERVER_TYPES | {"sqlite"}
@@ -369,10 +374,6 @@ class DrillFailure(Exception):  # noqa: N818 - a test result, not an error
     """The dump itself is broken (corrupt, truncated, does not load)."""
 
 
-class DrillRepositoryError(Exception):
-    """The backup repository could not be read (listing or restore failed)."""
-
-
 # ---------------------------------------------------------------------------
 # Candidates and selection
 # ---------------------------------------------------------------------------
@@ -431,6 +432,19 @@ class DrillOutcome:
     target_name: str | None = None
     snapshot_id: str | None = None
     results: list[DrillResult] = field(default_factory=list)
+    provider: str = "restic"
+    repository_id: str = ""
+    source: str = ""
+    export_path: str = ""
+    snapshot_at: str | None = None
+    export_run: str | None = None
+    export_at: str | None = None
+    locations: list[dict] = field(default_factory=list)
+    selected: list[str] = field(default_factory=list)
+
+    @property
+    def scope(self) -> tuple[str, str, str, str]:
+        return self.provider, self.repository_id, self.source, self.export_path
 
     def skip(self, reason: str) -> DrillOutcome:
         self.status = "skipped"
@@ -439,7 +453,7 @@ class DrillOutcome:
 
     @property
     def tested(self) -> list[DrillResult]:
-        return [r for r in self.results if r.status in ("passed", "failed")]
+        return [r for r in self.results if r.status in ("passed", "failed", "limited")]
 
     @property
     def passed(self) -> int:
@@ -603,6 +617,9 @@ def select_candidates(
     history: dict[tuple[str, str], tuple[str, str]],
     max_databases: int,
     max_bytes: int,
+    *,
+    rotate_single: bool = False,
+    blocked: dict[str, str] | None = None,
 ) -> tuple[list[DumpCandidate], list[tuple[DumpCandidate, str, str]]]:
     """Choose which dumps to drill.
 
@@ -654,6 +671,8 @@ def select_candidates(
             )
         elif cand.size_bytes > max_bytes:
             excluded.append((cand, "skipped", f"dump is {_mb(cand.size_bytes)} MB; limit is {limit_mb} MB"))
+        elif blocked and cand.file in blocked:
+            excluded.append((cand, "skipped", blocked[cand.file]))
         else:
             testable.append(cand)
 
@@ -675,7 +694,8 @@ def select_candidates(
                 chosen[i] = extra
                 return
 
-    swap_in(lambda c: c.is_sql_server, lambda i: False)
+    if not rotate_single or len(chosen) > 1:
+        swap_in(lambda c: c.is_sql_server, lambda i: False)
     if len(chosen) >= 2:
         sql_count = lambda: sum(1 for c in chosen if c.is_sql_server)  # noqa: E731
         swap_in(lambda c: c.db_type == "sqlite", lambda i: chosen[i].is_sql_server and sql_count() == 1)
@@ -688,7 +708,7 @@ def select_candidates(
 # ---------------------------------------------------------------------------
 
 
-def verify_sqlite_file(path: Path) -> tuple[str, str]:
+def verify_sqlite_file(path: Path, report_limits: bool = False) -> tuple[str, str]:
     """Open a restored SQLite file read-only and check it. Returns (status, detail)."""
     try:
         size = path.stat().st_size
@@ -741,10 +761,11 @@ def verify_sqlite_file(path: Path) -> tuple[str, str]:
                 return "failed", f"integrity_check reported: {damage[:500]}"
         if tables == 0:
             return "failed", "no tables found in a non-empty database file"
+        limited_status = "limited" if report_limits else "passed"
         if unverifiable:
-            return "passed", f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
+            return limited_status, f"{tables} tables; integrity not verifiable with stock SQLite ({unverifiable[:240]})"
         if skipped_schema:
-            return "passed", (
+            return limited_status, (
                 f"integrity_check ok; {tables} tables; checked without schema entry "
                 f"{skipped_schema!r}, which needs a newer SQLite than Arkive's"
             )
@@ -910,6 +931,20 @@ class _ServerSpec:
         return {"MYSQL_PWD": self.password} if self.password else {}
 
 
+async def _finish_worker(func, *args):
+    """A cancelled coroutine must not remove files still used by its worker."""
+    task = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+class DrillCleanupError(RuntimeError):
+    pass
+
+
 class RestoreDrillEngine:
     """Runs restore drills and records them in restore_drills / restore_drill_results."""
 
@@ -933,9 +968,10 @@ class RestoreDrillEngine:
         notifier=None,
         event_bus=None,
         lock_manager: BackupLockManager | None = None,
+        provider: SnapshotProvider | None = None,
     ):
         self.config = config
-        self.backup_engine = backup_engine
+        self.provider = provider or (ResticProvider(config, backup_engine) if backup_engine is not None else None)
         self.docker_client = docker_client
         self.notifier = notifier
         self.event_bus = event_bus
@@ -954,23 +990,34 @@ class RestoreDrillEngine:
 
     async def start_drill(self, trigger: str = "manual") -> str:
         """Create the drill row and run it in the background. Returns the drill id."""
-        drill_id = await self._claim(trigger)
-        self._task = asyncio.create_task(self._execute(drill_id, trigger))
+        drill_id, settings, outcome = await self._claim(trigger)
+        self._task = asyncio.create_task(self._execute(drill_id, trigger, settings, outcome))
         return drill_id
 
     async def run_drill(self, trigger: str = "scheduled") -> dict:
         """Run a drill to completion (scheduler path)."""
         try:
-            drill_id = await self._claim(trigger)
+            drill_id, settings, outcome = await self._claim(trigger)
         except DrillAlreadyRunningError:
             logger.info("Restore drill already running; %s run skipped", trigger)
             return {"status": "skipped", "reason": "already_running"}
-        return await self._execute(drill_id, trigger)
+        return await self._execute(drill_id, trigger, settings, outcome)
 
     async def recover_after_restart(self) -> None:
         """Startup: fail drills left 'running' by a crash and delete their scratch dirs."""
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
+                cursor = await db.execute(
+                    "SELECT id, locations FROM restore_drills WHERE status = 'running' AND locations != '[]'"
+                )
+                for drill_id, data in await cursor.fetchall():
+                    locations = json.loads(data)
+                    for location in locations:
+                        if location["status"] == "running":
+                            location.update(status="failed", error_message="Interrupted by restart")
+                    await db.execute(
+                        "UPDATE restore_drills SET locations = ? WHERE id = ?", (json.dumps(locations), drill_id)
+                    )
                 cursor = await db.execute(
                     "UPDATE restore_drills SET status = 'failed', completed_at = ?, "
                     "error_message = 'Interrupted by restart' WHERE status = 'running'",
@@ -998,47 +1045,79 @@ class RestoreDrillEngine:
 
     # ---- orchestration ----
 
-    async def _claim(self, trigger: str) -> str:
+    async def _claim(self, trigger: str) -> tuple[str, dict, DrillOutcome]:
         if self._current_drill_id is not None:
             raise DrillAlreadyRunningError("A restore drill is already running")
         drill_id = uuid.uuid4().hex
         self._current_drill_id = drill_id  # set before the first await: no double start
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
+                await db.execute("BEGIN IMMEDIATE")
+                cursor = await db.execute(
+                    "SELECT key, value FROM settings WHERE key = 'restore_drill_provider' OR key GLOB 'external_restic_*'"
+                )
+                settings: dict[str, Any] = {**DEFAULTS, **{row[0]: row[1] for row in await cursor.fetchall()}}
+                for key in ("restore_drill_max_databases", "restore_drill_max_dump_mb"):
+                    settings[key] = await get_int_setting(db, key, minimum=1)
+                outcome = DrillOutcome(provider=settings["restore_drill_provider"])
+                if outcome.provider == "external_restic":
+                    outcome.repository_id = settings.get("external_restic_identity", "")
+                    selector = [
+                        settings.get("external_restic_" + k, "") for k in ("primary", "secondary", "tag", "host")
+                    ]
+                    outcome.source = json.dumps(selector, ensure_ascii=False, separators=(",", ":"))
+                    outcome.export_path = settings["external_restic_export_path"]
+                    outcome.locations = [
+                        {"location_key": k, "target_name": k, "status": "unattempted", "results": []}
+                        for k in selector[:2]
+                        if k
+                    ]
                 await db.execute(
-                    "INSERT INTO restore_drills (id, trigger, status, started_at) VALUES (?, ?, 'running', ?)",
-                    (drill_id, trigger, _now()),
+                    """INSERT INTO restore_drills (id, trigger, status, started_at, provider, repository_id, source, export_path, locations)
+                       VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?)""",
+                    (drill_id, trigger, _now(), *outcome.scope, json.dumps(outcome.locations)),
                 )
                 await db.commit()
-        except Exception:
+        except BaseException:
             self._current_drill_id = None
             raise
-        return drill_id
+        return drill_id, settings, outcome
 
-    async def _execute(self, drill_id: str, trigger: str) -> dict:
+    async def _execute(self, drill_id: str, trigger: str, settings: dict, outcome: DrillOutcome) -> dict:
+        try:
+            return await self._run_claimed(drill_id, trigger, settings, outcome)
+        finally:
+            if self._current_drill_id == drill_id:
+                self._current_drill_id = None
+
+    async def _run_claimed(self, drill_id: str, trigger: str, settings: dict, outcome: DrillOutcome) -> dict:
         started = time.monotonic()
-        drill_dir = Path(self.config.restore_dir) / f"{DRILL_DIR_PREFIX}{drill_id}"
-        outcome = DrillOutcome()
-        created_dir = False
         try:
             await self._publish("drill:started", {"drill_id": drill_id})
             logger.info("Restore drill %s started (%s)", drill_id, trigger)
-            await asyncio.to_thread(self._create_drill_dir, drill_dir, drill_id)
-            created_dir = True
-            outcome = await self._perform(drill_id, drill_dir)
+            if outcome.provider == "external_restic":
+                await self._run_external(drill_id, settings, outcome)
+            elif outcome.provider == "restic":
+                drill_dir = Path(self.config.restore_dir) / f"{DRILL_DIR_PREFIX}{drill_id}"
+                await asyncio.to_thread(self._create_drill_dir, drill_dir, drill_id)
+                try:
+                    await self._perform(drill_id, drill_dir, outcome, self.provider, settings)
+                finally:
+                    await asyncio.to_thread(shutil.rmtree, drill_dir, True)
+            else:
+                raise DrillRepositoryError("Unknown recovery provider")
+        except DrillRepositoryError as exc:
+            outcome.status = "failed"
+            outcome.error_message = redact_credentials(str(exc))[:1000]
+        except asyncio.CancelledError:
+            outcome.status = "failed"
+            outcome.error_message = "Interrupted restore drill"
+            await self._persist(drill_id, outcome, int(time.monotonic() - started))
+            raise
         except Exception as exc:
             logger.exception("Restore drill %s aborted", drill_id)
             outcome.status = "failed"
             outcome.error_message = redact_credentials(f"Drill aborted: {exc}")[:1000]
-        finally:
-            if created_dir:
-                try:
-                    await asyncio.to_thread(shutil.rmtree, drill_dir, True)
-                except Exception:
-                    pass
-            if self._current_drill_id == drill_id:
-                self._current_drill_id = None
-
         duration = int(round(time.monotonic() - started))
         summary = {
             "drill_id": drill_id,
@@ -1050,7 +1129,7 @@ class RestoreDrillEngine:
         await self._persist(drill_id, outcome, duration)
         await self._record_activity(drill_id, outcome, duration)
         await self._publish("drill:completed", summary)
-        if outcome.status == "failed":
+        if outcome.status in ("failed", "limited"):
             await self._notify_failure(outcome)
         logger.info(
             "Restore drill %s finished: %s (%d passed, %d failed, %ds)",
@@ -1062,39 +1141,136 @@ class RestoreDrillEngine:
         )
         return {**summary, "error_message": outcome.error_message}
 
-    async def _perform(self, drill_id: str, drill_dir: Path) -> DrillOutcome:
-        outcome = DrillOutcome()
-        async with aiosqlite.connect(self.config.db_path) as db:
-            max_databases = await get_int_setting(db, "restore_drill_max_databases", minimum=1)
-            max_dump_mb = await get_int_setting(db, "restore_drill_max_dump_mb", minimum=1)
+    async def _run_external(self, drill_id: str, settings: dict, batch: DrillOutcome) -> None:
+        try:
+            config = ExternalResticSettings.model_validate(settings)
+            identities = json.loads(batch.repository_id)
+            if not isinstance(identities, list) or len(identities) != len(config.locations):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise DrillRepositoryError("Invalid external recovery settings. Save the profiles again.") from None
 
-        if self.backup_engine is None:
+        directory = scratch_root() / f"{DRILL_DIR_PREFIX}{drill_id}"
+        seen = set()
+        previous = None
+        for location, expected in zip(batch.locations, identities, strict=True):
+            key = location["location_key"]
+            attempt = DrillOutcome(
+                provider=batch.provider,
+                source=batch.source,
+                repository_id=batch.repository_id,
+                export_path=batch.export_path,
+                target_name=key,
+            )
+            location.update(status="running", repository_id=expected, repository_verified=False)
+            provider = None
+            try:
+                await self._save_progress(drill_id, batch)
+                profile = load_profile(key)
+                if profile.repository_id != expected:
+                    raise DrillRepositoryError("Profile repository identity changed. Check and save settings again.")
+                if profile.repository in seen:
+                    raise DrillRepositoryError("Both profiles refer to the same repository location")
+                seen.add(profile.repository)
+                location["target_name"] = profile.label
+                self._create_drill_dir(directory, drill_id)
+                try:
+                    provider = ExternalResticProvider(config, profile, directory)
+                    await self._perform(drill_id, directory, attempt, provider, settings, previous)
+                finally:
+                    await asyncio.to_thread(shutil.rmtree, directory)
+            except DrillRepositoryError as exc:
+                attempt.status = "failed"
+                attempt.error_message = redact_credentials(str(exc))[:1000]
+            except BaseException:
+                attempt.status = "failed"
+                attempt.error_message = "External drill interrupted"
+                raise
+            finally:
+                if provider is not None:
+                    location.update(
+                        snapshot_id=provider.snapshot_id,
+                        snapshot_at=provider.snapshot_at,
+                        export_run=provider.export_run,
+                        export_at=provider.export_at,
+                        manifest_digest=provider.manifest_digest,
+                        repository_verified=provider.repository_verified,
+                    )
+                location.update(
+                    status=attempt.status,
+                    error_message=attempt.error_message,
+                    databases_tested=len(attempt.tested),
+                    databases_passed=attempt.passed,
+                    databases_failed=attempt.failed,
+                    results=[asdict(r) for r in attempt.results],
+                )
+                batch.results.extend(attempt.results)
+            previous = {**location, "selected": attempt.selected}
+            await self._save_progress(drill_id, batch)
+
+        first = batch.locations[0]
+        batch.snapshot_id = first.get("snapshot_id")
+        batch.snapshot_at = first.get("snapshot_at")
+        batch.export_run = first.get("export_run")
+        batch.export_at = first.get("export_at")
+        batch.target_name = ", ".join(r["target_name"] for r in batch.locations)
+        states = {r["status"] for r in batch.locations}
+        if "failed" in states:
+            batch.status = "failed"
+        elif states == {"skipped"}:
+            batch.status = "skipped"
+        elif states != {"passed"}:
+            batch.status = "limited"
+        elif len({r["export_run"] for r in batch.locations}) > 1:
+            batch.status = "limited"
+            batch.error_message = "The repositories contain different export runs."
+        elif len({r["manifest_digest"] for r in batch.locations}) > 1:
+            batch.status = "limited"
+            batch.error_message = "The same export run has different manifests."
+        else:
+            batch.status = "passed"
+        if batch.status != "passed" and not batch.error_message:
+            batch.error_message = " | ".join(
+                f"{r['target_name']}: {r['error_message'] or r['status']}"
+                for r in batch.locations
+                if r["status"] != "passed"
+            )[:1000]
+
+    async def _save_progress(self, drill_id: str, batch: DrillOutcome) -> None:
+        async with aiosqlite.connect(self.config.db_path) as db:
+            await db.execute(
+                "UPDATE restore_drills SET locations = ? WHERE id = ?", (json.dumps(batch.locations), drill_id)
+            )
+            await db.commit()
+
+    async def _perform(
+        self,
+        drill_id: str,
+        drill_dir: Path,
+        outcome: DrillOutcome,
+        provider: SnapshotProvider | None,
+        settings: dict,
+        previous: dict | None = None,
+    ) -> DrillOutcome:
+        max_databases = settings["restore_drill_max_databases"]
+        max_dump_mb = settings["restore_drill_max_dump_mb"]
+        external = outcome.provider != "restic"
+        if provider is None:
             return outcome.skip("backup engine not available")
         if not await self._wait_until_idle():
             return outcome.skip("a backup or restore was still running; drill postponed")
 
-        targets = await self._load_targets()
-        if not targets:
-            return outcome.skip("no enabled storage targets")
         try:
-            found = await self._find_dump_snapshot(targets)
-        except DrillRepositoryError as exc:
-            return self._repository_failure(outcome, exc)
-        if found is None:
-            return outcome.skip("no snapshot contains database dumps")
-        target, snapshot_id, short_id, entries = found
-        outcome.target_id = target.get("id")
-        outcome.target_name = target.get("name") or target.get("id")
-        outcome.snapshot_id = short_id
-
-        files = {e["name"]: e for e in entries if e.get("type") == "file" and e.get("name")}
-        candidates: list[DumpCandidate] = []
-        manifest = None
-        if DUMP_MANIFEST_NAME in files:
-            try:
-                manifest = await self._read_manifest(target, snapshot_id, short_id, drill_dir)
-            except DrillRepositoryError as exc:
-                return self._repository_failure(outcome, exc)
+            snapshot = await provider.select_snapshot()
+            outcome.target_id = snapshot.target.get("id")
+            outcome.target_name = snapshot.target.get("name") or outcome.target_id or outcome.source
+            short_id = outcome.snapshot_id = snapshot.display_id
+            files = await provider.list_files(snapshot)
+            manifest = await provider.read_manifest(snapshot, drill_dir) if DUMP_MANIFEST_NAME in files else None
+        except NoDrillSnapshot as exc:
+            return outcome.skip(str(exc))
+        if external and manifest is None:
+            raise DrillRepositoryError("Missing export manifest")
         if manifest is not None:
             candidates = candidates_from_manifest(manifest, files)
         else:
@@ -1103,21 +1279,49 @@ class RestoreDrillEngine:
         if not candidates:
             return outcome.skip(f"snapshot {short_id} contains no database dumps")
 
-        history = await self._drill_history()
-        chosen, excluded = select_candidates(candidates, history, max_databases, max_dump_mb * MIB)
-        outcome.results.extend(DrillResult.for_candidate(c, status, reason) for c, status, reason in excluded)
-
-        # Postgres roles dump of each container, restored ahead of its databases.
         roles_dumps = {
             c.container_name: c
             for c in candidates
             if c.kind == "globals" and c.db_type == "postgres" and c.in_snapshot and c.container_name
         }
-        host_restore_dir = await self._resolve_host_restore_dir() if chosen else None
+        # Check external SQL prerequisites before spending a sample slot.
+        host_restore_dir = None
+        blocked = {}
+        if external and any(c.is_sql_server for c in candidates):
+            host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent)
+            for cand in candidates:
+                if not cand.is_sql_server or cand.kind != "database":
+                    continue
+                roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
+                if not host_restore_dir:
+                    blocked[cand.file] = "scratch needs a host bind mount for SQL imports"
+                elif roles and roles.size_bytes > max_dump_mb * MIB:
+                    blocked[cand.file] = "roles dump exceeds the size limit"
+
+        history = await self._drill_history(outcome.scope)
+        chosen, excluded = select_candidates(
+            candidates, history, max_databases, max_dump_mb * MIB, rotate_single=external, blocked=blocked
+        )
+        if (
+            isinstance(provider, ExternalSnapshotProvider)
+            and previous
+            and previous["selected"]
+            and (provider.export_run, provider.manifest_digest) == (previous["export_run"], previous["manifest_digest"])
+        ):
+            # A newly blocked mirror must report the skip instead of testing a different sample.
+            by_name = {c.file: c for c in candidates}
+            outcome.selected = previous["selected"]
+            chosen = [by_name[name] for name in outcome.selected if name not in blocked]
+        else:
+            outcome.selected = [c.file for c in chosen]
+        outcome.results.extend(DrillResult.for_candidate(c, status, reason) for c, status, reason in excluded)
+
+        if not external and chosen:
+            host_restore_dir = await self._resolve_host_restore_dir(drill_dir.parent)
         for index, cand in enumerate(chosen):
             roles = roles_dumps.get(cand.container_name) if cand.db_type == "postgres" else None
             result = await self._drill_one(
-                drill_id, index, cand, target, snapshot_id, drill_dir, host_restore_dir, roles=roles
+                drill_id, index, cand, provider, snapshot, drill_dir, host_restore_dir, roles=roles
             )
             outcome.results.append(result)
 
@@ -1127,6 +1331,12 @@ class RestoreDrillEngine:
                 f"{r.container_name}/{r.db_name or r.dump_file}" for r in outcome.results if r.status == "failed"
             )
             outcome.error_message = f"{outcome.failed} database(s) did not restore: {names}"[:1000]
+        elif any(r.status == "limited" for r in outcome.results):
+            outcome.status = "limited"
+            outcome.error_message = "Restored with limited SQLite verification. See database details."
+        elif external and outcome.passed and outcome.passed < len(outcome.selected):
+            outcome.status = "limited"
+            outcome.error_message = "Not all selected databases could be tested."
         elif outcome.passed:
             outcome.status = "passed"
         elif not chosen:
@@ -1147,20 +1357,9 @@ class RestoreDrillEngine:
         return outcome
 
     @staticmethod
-    def _repository_failure(outcome: DrillOutcome, exc: Exception) -> DrillOutcome:
-        target = getattr(exc, "target", None)
-        if target:
-            outcome.target_id = target.get("id")
-            outcome.target_name = target.get("name") or target.get("id")
-        outcome.snapshot_id = getattr(exc, "snapshot_id", None) or outcome.snapshot_id
-        outcome.status = "failed"
-        outcome.error_message = redact_credentials(str(exc))[:1000]
-        return outcome
-
-    @staticmethod
     def _create_drill_dir(drill_dir: Path, drill_id: str) -> None:
-        drill_dir.parent.mkdir(parents=True, exist_ok=True)
-        drill_dir.mkdir()  # never adopt an existing directory
+        drill_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        drill_dir.mkdir(mode=0o700)  # never adopt an existing directory
         (drill_dir / DRILL_MARKER).write_text(drill_id)
 
     async def _drill_one(
@@ -1168,8 +1367,8 @@ class RestoreDrillEngine:
         drill_id: str,
         index: int,
         cand: DumpCandidate,
-        target: dict,
-        snapshot_id: str,
+        provider: SnapshotProvider,
+        snapshot: DrillSnapshot,
         drill_dir: Path,
         host_restore_dir: str | None,
         roles: DumpCandidate | None = None,
@@ -1182,34 +1381,24 @@ class RestoreDrillEngine:
             needed = cand.size_bytes + (roles.size_bytes if roles else 0) + self.min_free_bytes
             if free < needed:
                 raise DrillSkip(
-                    f"not enough free space in {self.config.restore_dir} "
-                    f"({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
+                    f"not enough free space in {work.parent.parent} ({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
                 )
-            dump_dir = str(self.config.dump_dir).rstrip("/")
-            restore_to = work / "restore"
             files = [cand.file] + ([roles.file] if roles else [])
-            result = await self.backup_engine.restore(
-                target=target,
-                snapshot_id=snapshot_id,
-                paths=[f"{dump_dir}/{name}" for name in files],
-                restore_to=str(restore_to),
-            )
-            if result.get("status") != "success":
-                raise DrillFailure(
-                    f"restore from the repository failed: {result.get('error') or 'restic returned an error'}"
-                )
-            restored = restore_to / dump_dir.lstrip("/") / cand.file
+            directory = await provider.restore_files(snapshot, files, work / "restore")
+            restored = directory / cand.file
             if not await asyncio.to_thread(restored.is_file):
                 raise DrillFailure("dump file missing after restore")
             restored_roles = None
             if roles is not None:
-                restored_roles = restore_to / dump_dir.lstrip("/") / roles.file
+                restored_roles = directory / roles.file
                 if not await asyncio.to_thread(restored_roles.is_file):
                     raise DrillFailure(f"roles dump {roles.file} missing after restore")
             if cand.db_type == "sqlite":
-                status, detail = await asyncio.to_thread(verify_sqlite_file, restored)
+                status, detail = await _finish_worker(
+                    verify_sqlite_file, restored, isinstance(provider, ExternalSnapshotProvider)
+                )
             else:
-                status, detail = await asyncio.to_thread(
+                status, detail = await _finish_worker(
                     self._drill_sql_blocking,
                     drill_id,
                     index,
@@ -1219,9 +1408,11 @@ class RestoreDrillEngine:
                     host_restore_dir,
                     restored_roles,
                 )
+        except DrillCleanupError:
+            raise
         except DrillSkip as exc:
             status, detail = "skipped", str(exc)
-        except DrillFailure as exc:
+        except (DrillFailure, DrillRepositoryError) as exc:
             status, detail = "failed", str(exc)
         except Exception as exc:
             if type(exc).__name__ == "DockerUnavailableError":
@@ -1267,17 +1458,17 @@ class RestoreDrillEngine:
         free = shutil.disk_usage(work).free
         if free < needed:
             raise DrillSkip(
-                f"not enough free space in {self.config.restore_dir} to load the dump "
+                f"not enough free space in {work.parent.parent} to load the dump "
                 f"({_mb(free)} MB free, ~{_mb(needed)} MB needed)"
             )
 
         host_work = None
         if host_restore_dir:
-            host_work = os.path.join(host_restore_dir, os.path.relpath(work, self.config.restore_dir))
+            host_work = os.path.join(host_restore_dir, os.path.relpath(work, work.parent.parent))
         elif prepared.size_bytes > NO_HOST_PATH_MAX_BYTES:
             raise DrillSkip(
                 f"dump is {_mb(prepared.size_bytes)} MB and the host path of "
-                f"{self.config.restore_dir} could not be resolved; without it only dumps under "
+                f"{work.parent.parent} could not be resolved; without it only dumps under "
                 f"{NO_HOST_PATH_MAX_BYTES // MIB} MB are drilled (they would load into Docker's own storage)"
             )
 
@@ -1360,8 +1551,8 @@ class RestoreDrillEngine:
                     detail += f" (retried with the {label}; {notes[0][:200]})"
                 return status, detail
             finally:
-                if container is not None:
-                    self._remove_container(container)
+                if container is not None and not self._remove_container(container):
+                    raise DrillCleanupError("Could not remove disposable drill container")
                 if attempt + 1 < len(attempts):
                     shutil.rmtree(data_dir, ignore_errors=True)
                     data_dir.mkdir(parents=True, exist_ok=True)
@@ -1729,20 +1920,25 @@ class RestoreDrillEngine:
         return redact_credentials(" | ".join(lines[-4:]))[:600] or "no logs"
 
     @staticmethod
-    def _remove_container(container) -> None:
+    def _remove_container(container) -> bool:
         try:
             container.remove(force=True, v=True)
+            return True
         except Exception as exc:
             logger.warning(
                 "Could not remove drill container %s: %s",
                 getattr(container, "name", getattr(container, "id", "?")),
                 exc,
             )
+            return False
 
     # ---- startup sweep helpers ----
 
     def _remove_stale_dirs(self) -> None:
-        root = Path(self.config.restore_dir)
+        for root in (Path(self.config.restore_dir), scratch_root()):
+            self._sweep_root(root)
+
+    def _sweep_root(self, root: Path) -> None:
         if not root.is_dir():
             return
         for entry in root.iterdir():
@@ -1771,8 +1967,8 @@ class RestoreDrillEngine:
             labels = getattr(container, "labels", None) or {}
             if self._current_drill_id and labels.get(DRILL_LABEL) == self._current_drill_id:
                 continue
-            self._remove_container(container)
-            removed += 1
+            if self._remove_container(container):
+                removed += 1
         if removed:
             logger.warning("Removed %d leftover restore drill container(s)", removed)
         return removed
@@ -1793,121 +1989,6 @@ class RestoreDrillEngine:
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(self.idle_poll_seconds)
-
-    async def _load_targets(self) -> list[dict]:
-        async with aiosqlite.connect(self.config.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM storage_targets WHERE enabled = 1 ORDER BY created_at, rowid")
-            rows = [dict(r) for r in await cursor.fetchall()]
-        # Local targets restore fastest; otherwise keep the configured order.
-        rows.sort(key=lambda t: 0 if t.get("type") == "local" else 1)
-        targets = []
-        for row in rows:
-            try:
-                row["config"] = decrypt_config(row.get("config") or "{}", str(self.config.config_dir))
-            except Exception as exc:
-                logger.warning("Drill: cannot decrypt config of target %s: %s", row.get("name"), exc)
-                continue
-            targets.append(row)
-        return targets
-
-    async def _find_dump_snapshot(self, targets: list[dict]):
-        dump_dir = os.path.normpath(str(self.config.dump_dir))
-
-        def covers(paths) -> bool:
-            for p in paths or []:
-                norm = os.path.normpath(str(p))
-                if norm == dump_dir or dump_dir.startswith(norm.rstrip("/") + "/"):
-                    return True
-            return False
-
-        errors: list[str] = []
-        for target in targets:
-            name = target.get("name") or target.get("id")
-            try:
-                snapshots = await self._list_snapshots(target)
-            except Exception as exc:
-                # An unreachable/locked/corrupt repository is not an empty one.
-                logger.warning("Drill: listing snapshots on %s failed: %s", name, exc)
-                errors.append(f"{name}: {exc}")
-                continue
-            matching = [s for s in snapshots or [] if isinstance(s, dict) and covers(s.get("paths"))]
-            if not matching:
-                continue
-            snap = matching[-1]  # restic lists snapshots oldest first
-            snapshot_id = str(snap.get("id") or snap.get("short_id") or "")
-            if not snapshot_id:
-                continue
-            short_id = str(snap.get("short_id") or snapshot_id[:8])
-            try:
-                # strict: a failed listing raises instead of looking like an
-                # empty dump directory (whatever path the snapshot covers).
-                entries = await self.backup_engine.ls(target, snapshot_id, dump_dir, strict=True)
-            except ResticError as exc:
-                error = DrillRepositoryError(f"could not list {dump_dir} in snapshot {short_id} on {name}: {exc}")
-                error.target, error.snapshot_id = target, short_id
-                raise error from exc
-            return target, snapshot_id, short_id, entries or []
-        if errors:
-            raise DrillRepositoryError("could not list snapshots: " + "; ".join(errors))
-        return None
-
-    async def _list_snapshots(self, target: dict) -> list[dict]:
-        """Snapshots of ``target``; raises when restic fails (never [] on error)."""
-        lister = getattr(self.backup_engine, "list_snapshots", None)
-        if lister is None:
-            return await self.backup_engine.snapshots(target)
-        return await lister(target)
-
-    async def _read_manifest(self, target: dict, snapshot_id: str, short_id: str, drill_dir: Path) -> dict | None:
-        """The dump manifest stored in the snapshot.
-
-        Raises DrillRepositoryError when it cannot be restored or is corrupt
-        (the repository is what a drill tests). Returns None only for a
-        manifest in a format this version doesn't understand (inference is
-        used instead).
-        """
-        dump_dir = str(self.config.dump_dir).rstrip("/")
-        restore_to = drill_dir / "manifest"
-
-        def failure(message: str) -> DrillRepositoryError:
-            error = DrillRepositoryError(message)
-            error.target, error.snapshot_id = target, short_id
-            return error
-
-        try:
-            await asyncio.to_thread(restore_to.mkdir, parents=True, exist_ok=True)
-            result = await self.backup_engine.restore(
-                target=target,
-                snapshot_id=snapshot_id,
-                paths=[f"{dump_dir}/{DUMP_MANIFEST_NAME}"],
-                restore_to=str(restore_to),
-            )
-            if result.get("status") != "success":
-                raise failure(
-                    f"restoring the dump manifest from snapshot {short_id} failed: "
-                    f"{result.get('error') or 'restic returned an error'}"
-                )
-            path = restore_to / dump_dir.lstrip("/") / DUMP_MANIFEST_NAME
-
-            def _load() -> dict | None:
-                if not path.is_file():
-                    raise failure(f"the dump manifest is missing after restoring it from snapshot {short_id}")
-                if path.stat().st_size > MAX_MANIFEST_BYTES:
-                    logger.warning("Drill: dump manifest is implausibly large; inferring from history")
-                    return None
-                try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except (ValueError, UnicodeDecodeError) as exc:
-                    raise failure(f"the dump manifest in snapshot {short_id} is unreadable: {exc}") from exc
-                if isinstance(data, dict) and isinstance(data.get("dumps"), list):
-                    return data
-                logger.warning("Drill: unrecognised dump manifest format; inferring from history")
-                return None
-
-            return await asyncio.to_thread(_load)
-        finally:
-            await asyncio.to_thread(shutil.rmtree, restore_to, True)
 
     async def _known_databases(self) -> tuple[list[dict], dict[str, str]]:
         known: list[dict] = []
@@ -1938,15 +2019,36 @@ class RestoreDrillEngine:
             logger.warning("Drill: could not read database history: %s", exc)
         return known, images
 
-    async def _drill_history(self) -> dict[tuple[str, str], tuple[str, str]]:
+    async def _drill_history(self, scope: tuple[str, str, str, str]) -> dict[tuple[str, str], tuple[str, str]]:
         history: dict[tuple[str, str], tuple[str, str]] = {}
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
+                if scope[0] == "external_restic":
+                    # Keep a failure open until that same copy of the database passes.
+                    cursor = await db.execute(
+                        """SELECT d.started_at, loc.value ->> 'location_key',
+                                  r.value ->> 'container_name', r.value ->> 'db_name', r.value ->> 'status'
+                           FROM restore_drills d, json_each(d.locations) loc, json_each(loc.value, '$.results') r
+                           WHERE (d.provider, d.repository_id, d.source, d.export_path) = (?, ?, ?, ?)
+                             AND d.status != 'running' AND r.value ->> 'status' IN ('passed', 'failed', 'limited')
+                           ORDER BY d.started_at, d.rowid""",
+                        scope,
+                    )
+                    latest = {}
+                    for at, key, container, name, status in await cursor.fetchall():
+                        latest[key, container, name] = (at, status)
+                    for (_, container, name), result in latest.items():
+                        current = history.get((container, name))
+                        if current is None or result[1] == "failed" or (current[1] != "failed" and result < current):
+                            history[container, name] = result
+                    return history
                 cursor = await db.execute(
                     """SELECT r.container_name, COALESCE(r.db_name, ''), r.status, d.started_at
                        FROM restore_drill_results r JOIN restore_drills d ON d.id = r.drill_id
-                       WHERE r.status IN ('passed', 'failed')
-                       ORDER BY d.started_at, r.id"""
+                       WHERE r.status IN ('passed', 'failed', 'limited')
+                       AND (d.provider, d.repository_id, d.source, d.export_path) = (?, ?, ?, ?)
+                       ORDER BY d.started_at, r.id""",
+                    scope,
                 )
                 for container, db_name, status, started_at in await cursor.fetchall():
                     history[(container, db_name)] = (started_at or "", status)
@@ -1954,8 +2056,8 @@ class RestoreDrillEngine:
             logger.warning("Drill: could not read drill history: %s", exc)
         return history
 
-    async def _resolve_host_restore_dir(self) -> str | None:
-        restore_dir = str(self.config.restore_dir)
+    async def _resolve_host_restore_dir(self, root: Path) -> str | None:
+        restore_dir = str(root)
         if not running_in_container():
             return restore_dir
         if self.docker_client is None:
@@ -1977,7 +2079,7 @@ class RestoreDrillEngine:
                     """UPDATE restore_drills
                        SET status = ?, target_id = ?, snapshot_id = ?, completed_at = ?,
                            duration_seconds = ?, databases_tested = ?, databases_passed = ?,
-                           databases_failed = ?, error_message = ?
+                           databases_failed = ?, error_message = ?, snapshot_at = ?, export_run = ?, export_at = ?, locations = ?
                        WHERE id = ?""",
                     (
                         outcome.status,
@@ -1989,6 +2091,10 @@ class RestoreDrillEngine:
                         outcome.passed,
                         outcome.failed,
                         outcome.error_message,
+                        outcome.snapshot_at,
+                        outcome.export_run,
+                        outcome.export_at,
+                        json.dumps(outcome.locations),
                         drill_id,
                     ),
                 )
@@ -2015,6 +2121,7 @@ class RestoreDrillEngine:
                 await db.commit()
         except Exception as exc:
             logger.error("Could not persist restore drill %s: %s", drill_id, exc)
+            raise
 
     async def _record_activity(self, drill_id: str, outcome: DrillOutcome, duration: int) -> None:
         tested = len(outcome.tested)
@@ -2027,9 +2134,21 @@ class RestoreDrillEngine:
         else:
             message = f"Restore drill skipped: {outcome.error_message or 'nothing to test'}"
             severity = "warning"
+        if outcome.status == "limited":
+            message = outcome.error_message or "Limited restore verification"
+        if outcome.locations:
+            message = (
+                "External Restic "
+                + ", ".join(f"{r['location_key']} {r['status']}" for r in outcome.locations)
+                + ". "
+                + message
+            )
         details = {
             "drill_id": drill_id,
             "status": outcome.status,
+            "provider": outcome.provider,
+            "source": outcome.source,
+            "export_run": outcome.export_run,
             "target_id": outcome.target_id,
             "snapshot_id": outcome.snapshot_id,
             "duration_seconds": duration,
@@ -2068,9 +2187,22 @@ class RestoreDrillEngine:
             body += "\n" + "\n".join(lines)
         elif outcome.error_message:
             body = outcome.error_message
+        limited = outcome.status == "limited"
+        if outcome.locations:
+            body = (
+                "\n".join(
+                    f"{r['location_key']}: {r['status']} {r.get('error_message') or ''}" for r in outcome.locations
+                )
+                + "\n"
+                + body
+            )
         try:
             await self.notifier.send(
-                "drill.failed", "Restore Drill Failed", body, severity="error", dedupe_key="restore_drill"
+                "drill.failed",
+                "Restore Drill Limited" if limited else "Restore Drill Failed",
+                body,
+                severity="warning" if limited else "error",
+                dedupe_key="restore_drill" if outcome.provider == "restic" else "drill:" + outcome.source,
             )
         except Exception as exc:
             logger.warning("Failed to send restore drill notification: %s", exc)

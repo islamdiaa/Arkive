@@ -1,6 +1,7 @@
 """APScheduler-based job scheduler — no cron dependency."""
 
 import asyncio
+import json
 import logging
 import time
 
@@ -838,19 +839,36 @@ class ArkiveScheduler:
         try:
             async with aiosqlite.connect(self.config.db_path) as db:
                 cursor = await db.execute(
-                    "SELECT status, error_message FROM restore_drills "
-                    "WHERE status != 'running' ORDER BY started_at DESC LIMIT ?",
+                    "SELECT status, error_message, locations FROM current_restore_drills "
+                    "WHERE status != 'running' ORDER BY started_at DESC, sequence DESC LIMIT ?",
                     (self.drill_skip_alert_threshold,),
                 )
-                recent = await cursor.fetchall()
+                recent = list(await cursor.fetchall())
         except Exception as e:
             logger.debug("Could not read restore drill history: %s", e)
             return
-        if len(recent) < self.drill_skip_alert_threshold or any(r[0] != "skipped" for r in recent):
+        if len(recent) < self.drill_skip_alert_threshold:
             return
+        if recent[0][2] != "[]":
+            skipped = [
+                {
+                    item["location_key"]: item["error_message"]
+                    for item in json.loads(row[2])
+                    if item["status"] == "skipped"
+                }
+                for row in recent
+            ]
+            for key, reason in skipped[0].items():
+                if all(key in group for group in skipped):
+                    await self._notify_untested(reason, key)
+        elif all(row[0] == "skipped" for row in recent):
+            await self._notify_untested(recent[0][1])
+
+    async def _notify_untested(self, reason: str | None, location: str = "") -> None:
         message = (
-            f"The last {len(recent)} restore drills could not test any database: "
-            f"{(recent[0][1] or 'no reason recorded')[:300]}"
+            f"The last {self.drill_skip_alert_threshold} restore drills could not test any database"
+            f"{' on ' + location if location else ''}: "
+            f"{(reason or 'no reason recorded')[:300]}"
         )
         logger.warning(message)
         if self.notifier:
@@ -860,7 +878,7 @@ class ArkiveScheduler:
                     "Restore Drills Not Testing Anything",
                     message,
                     severity="warning",
-                    dedupe_key="drill-untested",
+                    dedupe_key=f"drill-untested:{location}" if location else "drill-untested",
                 )
             except Exception as e:
                 logger.warning("Failed to send untested-drill notification: %s", e)

@@ -88,3 +88,9 @@ describe('drillCompletedToast', () => {
 		expect(drillCompletedToast({}).type).toBe('info');
 	});
 });
+
+it('warns for limited batches and never describes a repository error as zero failed restores', () => {
+	expect(drillCompletedToast({ status: 'limited' }).type).toBe('warning');
+	expect(drillCompletedToast({ status: 'failed', databases_tested: 1, databases_failed: 0 }))
+		.toEqual({ type: 'error', message: 'Restore drill failed' });
+});

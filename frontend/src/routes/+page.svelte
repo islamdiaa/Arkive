@@ -22,7 +22,7 @@
 	import { timeAgo } from '$lib/utils/date';
 	import { describeCron } from '$lib/utils/schedule';
 	import { dashboardHealth, healthDisplay, isConflictTerminalEvent, resolveTrustScore } from '$lib/utils/run-status';
-	import { drillCountsLabel, drillTimestamp } from '$lib/utils/drills';
+	import { drillCountsLabel, drillProviderName, drillTimestamp } from '$lib/utils/drills';
 	import { jobTypeLabel, pickPrimaryJob } from '$lib/utils/job-types';
 	import { checklistVisible, stepDone } from '$lib/utils/setup-checklist';
 	import { onMount, onDestroy } from 'svelte';
@@ -279,6 +279,7 @@
 					<p class="text-[11px] uppercase tracking-wider text-text-muted mb-1">Last restore drill</p>
 					{#if lastDrill}
 						<div class="flex flex-wrap items-center gap-2 text-xs">
+							<span class="text-xs text-text-muted">{drillProviderName(lastDrill.provider)}</span>
 							<StatusBadge status={lastDrill.status} size="sm" />
 							<span class="text-text-secondary">{lastDrillAt ? timeAgo(lastDrillAt) : 'time unknown'}</span>
 						</div>

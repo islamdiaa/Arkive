@@ -14,6 +14,14 @@ DEFAULTS: dict[str, str] = {
     "heartbeat_url": "",
     "stale_backup_hours": "0",  # 0 = derive from each job's schedule
     "dump_compression": "none",  # none | gzip
+    "restore_drill_provider": "restic",
+    "external_restic_primary": "",
+    "external_restic_secondary": "",
+    "external_restic_tag": "",
+    "external_restic_host": "",
+    "external_restic_export_path": "",
+    "external_restic_snapshot_max_hours": "24",
+    "external_restic_export_max_hours": "24",
     "restore_drill_enabled": "true",
     "restore_drill_schedule": "0 7 * * 0",
     "restore_drill_max_databases": "3",

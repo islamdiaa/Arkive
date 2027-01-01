@@ -580,6 +580,44 @@ async def test_last_drill_result_is_matched_by_dump_identity(db):
     assert items["other"]["last_drill"] is None
 
 
+@pytest.mark.parametrize("snapshot_id", ["mirror-snapshot", None])
+async def test_partial_external_drill_keeps_location_snapshot_and_warning(db, snapshot_id):
+    await discover(db, PG)
+    await add_run(db, "r1", 1, [(PG, "success", 10 * MIB)])
+    await db.executemany(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        [
+            ("restore_drill_provider", "external_restic"),
+            ("external_restic_identity", '["a","b"]'),
+            ("external_restic_primary", "one"),
+            ("external_restic_secondary", "two"),
+            ("external_restic_tag", "general"),
+            ("external_restic_export_path", "/ready"),
+        ],
+    )
+    result = {**PG, "dump_file": "app-db_app_20261101_020000.sql", "status": "passed", "detail": "loaded"}
+    locations = [
+        {"location_key": "one", "snapshot_id": "primary-snapshot", "results": []},
+        {"location_key": "two", "snapshot_id": snapshot_id, "results": [result]},
+    ]
+    await db.execute(
+        """INSERT INTO restore_drills
+           (id, status, provider, repository_id, source, export_path, snapshot_id, locations, error_message)
+           VALUES ('d1', 'failed', 'external_restic', '["a","b"]', '["one","two","general",""]', '/ready',
+                   'primary-snapshot', ?, 'primary unavailable')""",
+        (json.dumps(locations),),
+    )
+    await db.execute(
+        """INSERT INTO restore_drill_results (drill_id, container_name, db_type, db_name, dump_file, status, detail)
+           VALUES ('d1', 'app-db', 'postgres', 'app', ?, 'passed', 'loaded')""",
+        (result["dump_file"],),
+    )
+    drill = (await database_health(db))["items"][0]["last_drill"]
+    assert drill["status"] == "limited"
+    assert drill["detail"] == "primary unavailable"
+    assert drill["snapshot_id"] == snapshot_id
+
+
 async def test_failed_drill_makes_database_a_warning(db):
     await discover(db, PG)
     await add_run(db, "r1", 1, [(PG, "success", 10 * MIB)])

@@ -1,7 +1,19 @@
 /**
  * Restore drill display helpers.
  */
-import type { LastDrill } from '$lib/types';
+import type { DrillSnapshot, LastDrill, LocationCheck } from '$lib/types';
+
+export function drillProviderName(provider: LastDrill['provider']): string {
+	return provider === 'external_restic' ? 'External Restic' : 'Restic';
+}
+
+export function locationName({ target_name, location_key }: LocationCheck): string {
+	return target_name && target_name !== location_key ? `${target_name} (${location_key})` : location_key;
+}
+
+export function differentExportRuns(locations: DrillSnapshot[]): boolean {
+	return new Set(locations.map(location => location.export_run).filter(Boolean)).size > 1;
+}
 
 type DrillCounts = Pick<LastDrill, 'databases_tested' | 'databases_passed' | 'databases_failed'>;
 
@@ -11,7 +23,9 @@ function count(n: unknown): number {
 
 /** "3 tested · 3 passed · 0 failed" */
 export function drillCountsLabel(drill: Partial<DrillCounts> | null | undefined): string {
-	return `${count(drill?.databases_tested)} tested · ${count(drill?.databases_passed)} passed · ${count(drill?.databases_failed)} failed`;
+	const limited = count(drill?.databases_tested) - count(drill?.databases_passed) - count(drill?.databases_failed);
+	return `${count(drill?.databases_tested)} tested · ${count(drill?.databases_passed)} passed · ${count(drill?.databases_failed)} failed` +
+		(limited > 0 && drill?.databases_passed != null && drill.databases_failed != null ? ` · ${limited} limited` : '');
 }
 
 /** Timestamp that best describes when a drill happened. */
@@ -58,10 +72,12 @@ export function drillCompletedToast(data: Record<string, unknown>): {
 	switch (status) {
 		case 'passed':
 			return { type: 'success', message: `Restore drill passed (${passed}/${tested} databases restored)` };
+		case 'limited':
+			return { type: 'warning', message: 'Restore drill completed with limited verification. Check the drill details.' };
 		case 'failed':
 			return {
 				type: 'error',
-				message: tested > 0
+				message: failed > 0
 					? `Restore drill failed: ${failed} of ${tested} databases did not restore`
 					: 'Restore drill failed',
 			};
