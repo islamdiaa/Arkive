@@ -930,3 +930,64 @@ class TestProfilePathWithSeveralMounts:
 
         assert sorted(db.host_path for db in found["overseerr"].databases) == sorted([old, current])
         assert found["overseerr"].warnings == []
+
+
+class TestContainersThatAreHardToScan:
+    """A container that drops out of the scan takes its databases out of the backup."""
+
+    def _app(self, mock_config, name):
+        mock_config.user_shares_path = mock_config.config_dir / "user"
+        folder = mock_config.user_shares_path / "appdata" / name
+        folder.mkdir(parents=True)
+        _make_sqlite(folder / f"{name}.db")
+        mount = {"Type": "bind", "Source": str(folder), "Destination": "/config", "RW": True}
+        return _make_container(name, [f"example/{name}:1"], mounts=[mount])
+
+    def test_null_environment(self, mock_config):
+        """Docker reports null, not [], for an image that defines no variables."""
+        container = self._app(mock_config, "notes")
+        container.attrs["Config"]["Env"] = None
+
+        found = _scan_with_shipped_profiles(mock_config, container)
+
+        assert [d.db_name for d in found["notes"].databases] == ["notes.db"]
+        assert not found["notes"].scan_failed
+
+    def test_failed_scan_is_reported_and_keeps_the_dumps(self, mock_config):
+        from app.services.orchestrator import BackupOrchestrator
+
+        broken, fine = self._app(mock_config, "broken"), self._app(mock_config, "fine")
+        broken.attrs["Mounts"] = [None]
+
+        found = _scan_with_shipped_profiles(mock_config, broken, fine)
+
+        assert [d.db_name for d in found["fine"].databases] == ["fine.db"]
+        assert found["broken"].scan_failed and not found["broken"].databases
+        (warning,) = found["broken"].warnings
+        assert "container broken could not be scanned, its databases are not backed up" in warning
+        # No age limit: this run doesn't know which databases are gone.
+        orchestrator = BackupOrchestrator.__new__(BackupOrchestrator)
+        orchestrator.dump_max_age_days = 7
+        max_age, _, _ = orchestrator._dump_cleanup_policy(True, list(found.values()), found["fine"].databases)
+        assert max_age is None
+
+    @pytest.mark.asyncio
+    async def test_failed_scan_keeps_the_known_databases(self, mock_config, tmp_path):
+        import aiosqlite
+
+        from app.core.database import init_db
+        from app.services.discovery_persistence import persist_discovery_results
+
+        container, other = self._app(mock_config, "notes"), self._app(mock_config, "other")
+        await init_db(tmp_path / "test.db")
+        async with aiosqlite.connect(tmp_path / "test.db") as db:
+            for mounts in (container.attrs["Mounts"], [None]):
+                container.attrs["Mounts"] = mounts
+                found = _scan_with_shipped_profiles(mock_config, container, other)
+                await persist_discovery_results(db, list(found.values()))
+            assert found["notes"].scan_failed
+            rows = await (
+                await db.execute("SELECT name, databases FROM discovered_containers ORDER BY name")
+            ).fetchall()
+        assert [name for name, _ in rows] == ["notes", "other"]
+        assert "notes.db" in rows[0][1]

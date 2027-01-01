@@ -197,7 +197,8 @@ class DiscoveryEngine:
 
     def _get_env_vars(self, container) -> dict[str, str]:
         """Extract environment variables from container."""
-        env_list = container.attrs.get("Config", {}).get("Env", [])
+        # null, not a list, for an image that defines no variables
+        env_list = container.attrs.get("Config", {}).get("Env") or []
         env_dict = {}
         for item in env_list:
             if "=" in item:
@@ -217,7 +218,7 @@ class DiscoveryEngine:
 
     def _get_mounts(self, container) -> list[dict]:
         """Get container mounts with path rewriting."""
-        mounts = container.attrs.get("Mounts", [])
+        mounts = container.attrs.get("Mounts") or []
         result = []
         for m in mounts:
             source = self._rewrite_path(m.get("Source", ""))
@@ -934,6 +935,19 @@ class DiscoveryEngine:
 
             except Exception as e:
                 logger.error("Error scanning container %s: %s", container.name, e)
+                # Leaving it out would end the run in success without its
+                # databases, and the clean-up would age out their last dumps.
+                discovered.append(
+                    DiscoveredContainer(
+                        name=container.name,
+                        image=str((container.attrs.get("Config") or {}).get("Image") or "unknown"),
+                        status=container.status,
+                        scan_failed=True,
+                        warnings=[
+                            f"container {container.name} could not be scanned, its databases are not backed up ({e})"
+                        ],
+                    )
+                )
 
         # Report each Postgres coverage warning once: on the DB container's own
         # entry, or on the first entry that references its databases.

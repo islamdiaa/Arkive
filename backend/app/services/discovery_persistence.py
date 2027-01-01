@@ -24,10 +24,12 @@ async def persist_discovery_results(
     await db.execute("BEGIN")
     try:
         for c in containers:
+            # A failed scan keeps what the last good one found.
+            conflict = "IGNORE" if getattr(c, "scan_failed", False) is True else "REPLACE"
             await db.execute(
-                """INSERT OR REPLACE INTO discovered_containers
+                f"""INSERT OR {conflict} INTO discovered_containers
                 (name, image, status, ports, mounts, databases, profile, priority, compose_project, last_scanned)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",  # nosec B608 - one of two constants
                 (
                     c.name,
                     c.image,
