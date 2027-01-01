@@ -1,8 +1,9 @@
 name: Release tests
 
 # The heavy tests that need a Docker host of their own: upgrading an install
-# made by an earlier release, and the backup -> restore round trips on real
-# database engines. They build the image from the tree once and run on a
+# made by an earlier release, the backup -> restore round trips on real
+# database engines, and the app driven through its API with real restic and
+# rclone. They build the image from the tree once and run on a
 # hosted runner, a throwaway machine with nothing else on its Docker daemon.
 #
 # They run on pull requests that touch what they cover (the image, the
@@ -25,20 +26,26 @@ on:
       - "Dockerfile"
       - "backend/requirements.txt"
       - "backend/app/__init__.py"
+      - "backend/app/api/auth.py"
+      - "backend/app/api/directories.py"
+      - "backend/app/api/targets.py"
       - "backend/app/core/database.py"
       - "backend/app/core/security.py"
       - "backend/app/services/backup_engine.py"
+      - "backend/app/services/cloud_manager.py"
       - "backend/app/services/db_dumper.py"
       - "backend/app/services/discovery.py"
       - "backend/app/services/discovery_persistence.py"
       - "backend/app/services/guided_restore.py"
       - "backend/app/services/mysql_accounts.py"
       - "backend/app/services/orchestrator.py"
+      - "backend/app/services/rclone_remotes.py"
       - "backend/app/services/redis_swap.py"
       - "backend/app/services/restore_drill.py"
       - "backend/app/services/restore_plan.py"
       - "backend/app/services/sqlite_checks.py"
       - "profiles/**"
+      - "scripts/app-check.py"
       - "scripts/upgrade-path-test.py"
       - "scripts/restore-roundtrip/**"
 
@@ -120,6 +127,32 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           severity: 'CRITICAL,HIGH'
+
+  app-check:
+    name: app with real restic and rclone
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the image
+        uses: actions/download-artifact@v8
+        with:
+          name: arkive-image
+
+      - name: Load the image
+        run: gunzip -c arkive-image.tar.gz | docker load
+
+      # No network and no Docker socket: the script brings a stand-in for the
+      # Docker API. The tmpfs mounts count as storage that outlives the image.
+      - name: Set up, back up and read the repositories
+        run: >
+          docker run --rm --network none --entrypoint python
+          --tmpfs /data:mode=1777 --tmpfs /config:mode=1777
+          -v "$PWD/scripts:/scripts:ro"
+          "$IMAGE" /scripts/app-check.py
 
   upgrade-path:
     name: upgrade from ${{ matrix.old }}

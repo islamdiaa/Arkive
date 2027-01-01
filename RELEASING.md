@@ -33,7 +33,8 @@ Before tagging (the rules in `CLAUDE.md` section 14):
       `cd frontend && npm audit`; fix anything fixable that ships in the image.
 - [ ] **Release tests.** The "Release tests" workflow has passed on the release
       pull request: upgrade from 0.2.4 and the two previous releases, the
-      restore round trip, the guided round trip and the image scan. It runs by
+      restore round trip, the guided round trip, the app with real restic and
+      rclone, and the image scan. It runs by
       itself when a pull request changes the version files.
 - [ ] **Image scan.** Trivy runs after the image is pushed, so a finding there
       leaves a published image without a release. The "image scan" job of the

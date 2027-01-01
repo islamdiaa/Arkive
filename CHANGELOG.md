@@ -19,6 +19,7 @@ When a version is tagged, its section here becomes the GitHub release notes
 ### Fixed
 - Apply watched-directory exclusions to file backups. Clear exact legacy suggested exclusion sets on upgrade and stop suggesting `*.log`; invalid saved patterns produce a partial run with a warning instead of preventing uploads. Version 1 configuration imports receive the same cleanup; invalid imported filters are preserved with a warning, and a value that is not a list of strings is left out with a warning. Explicit backup sources excluded by a watched directory are named in a partial run. The coverage card no longer counts a watched directory as protected when another one's exclusions cover it.
 - Leave an `rclone.conf` that is encrypted with a configuration password alone. Adding a cloud target used to make the whole file unreadable.
+- Check the label of every container before the restore drill clean-up removes it. A Docker API proxy that drops the filter would have handed Arkive every container on the server for removal.
 
 ## [0.7.8] - 2026-12-30
 
