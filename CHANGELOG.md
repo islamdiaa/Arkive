@@ -9,6 +9,9 @@ When a version is tagged, its section here becomes the GitHub release notes
 
 ## [Unreleased]
 
+### Fixed
+- Copy SQLite databases in write-ahead-log mode in one pass. When an app had closed such a database but left its `-shm` file behind, and Arkive sees the folder read-only, the copy of any file above 400 KB started over until it timed out. That made a run ten minutes longer per database before another way of copying worked. Databases that an app writes to all the time are copied faster too.
+
 ## [0.8.0] - 2027-01-01
 
 Arkive 0.8.0 can export database dumps for another backup tool, back up to an rclone remote you already have, and follow the exclusions of your watched directories.

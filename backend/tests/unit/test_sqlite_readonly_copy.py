@@ -155,3 +155,83 @@ async def test_exclusive_lock_gets_an_accurate_message(tmp_path):
     result, error = await _dumper(tmp_path)._sqlite_readonly_backup(str(db), str(tmp_path / "copy.partial"), locked)
     assert result is None
     assert "exclusive lock" in error and "Exclude it on the Databases page" in error
+
+
+def _wal_database(path, rows=600):
+    db = sqlite3.connect(path)
+    db.execute("pragma journal_mode=wal")
+    db.execute("create table t(x)")
+    db.executemany("insert into t values (?)", [("x" * 1000,)] * rows)  # more than 100 pages
+    db.commit()
+    db.close()
+
+
+async def _dump(tmp_path, db):
+    from app.models.discovery import DiscoveredDatabase
+
+    dumper = _dumper(tmp_path)
+    source = DiscoveredDatabase(container_name="app", db_type="sqlite", db_name=db.name, host_path=str(db))
+    return await dumper._dump_sqlite(source)
+
+
+async def test_closed_wal_database_with_a_leftover_shm_is_copied(tmp_path):
+    """Without one transaction around the copy, .backup started over after every
+    100 pages and never ended."""
+    import shutil
+    import time
+
+    if not shutil.which("sqlite3"):
+        pytest.skip("sqlite3 binary not available")
+    if os.geteuid() == 0:
+        pytest.skip("root can write to read-only files")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    db = folder / "app.db"
+    _wal_database(db)
+    (folder / "app.db-wal").touch()
+    (folder / "app.db-shm").write_bytes(bytes(32768))
+    for file in folder.iterdir():
+        file.chmod(0o444)
+    folder.chmod(0o555)
+    try:
+        start = time.monotonic()
+        result = await _dump(tmp_path, db)
+    finally:
+        folder.chmod(0o755)
+    assert result.status == "success", result.error
+    assert time.monotonic() - start < 60
+    assert sqlite3.connect(result.dump_path).execute("select count(*) from t").fetchone() == (600,)
+
+
+async def test_copy_holds_a_transaction_only_in_wal_mode(tmp_path):
+    """With a rollback journal a held read lock would refuse the app's writes."""
+    from app.services.db_dumper import _sqlite_backup_command
+
+    wal, rollback = tmp_path / "wal.db", tmp_path / "rollback.db"
+    _wal_database(wal)
+    with sqlite3.connect(rollback) as db:
+        db.execute("create table t(x)")
+
+    assert "BEGIN; PRAGMA schema_version;" in _sqlite_backup_command(str(wal), "file:wal", "/copy")
+    for path in (rollback, tmp_path / "missing.db"):
+        command = _sqlite_backup_command(str(path), "file:x", "/copy")
+        assert command == ["sqlite3", "file:x", ".timeout 5000", ".backup /copy"]
+
+
+async def test_wal_copy_works_with_a_schema_this_sqlite_cannot_parse(tmp_path):
+    """audiobookshelf's triggers need a newer SQLite; the copy must not parse them."""
+    import shutil
+
+    if not shutil.which("sqlite3"):
+        pytest.skip("sqlite3 binary not available")
+    db = tmp_path / "app.db"
+    _wal_database(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("pragma writable_schema=on")
+        conn.execute(
+            "insert into sqlite_master(type, name, tbl_name, rootpage, sql) values"
+            " ('trigger', 'future', 't', 0, 'create trigger future after insert on t begin select from the future; end')"
+        )
+    conn.close()
+    result = await _dump(tmp_path, db)
+    assert result.status == "success", result.error
