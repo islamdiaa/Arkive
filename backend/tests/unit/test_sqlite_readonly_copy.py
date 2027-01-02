@@ -207,13 +207,13 @@ async def test_copy_holds_a_transaction_only_in_wal_mode(tmp_path):
     """With a rollback journal a held read lock would refuse the app's writes."""
     from app.services.db_dumper import _sqlite_backup_command
 
-    wal, rollback = tmp_path / "wal.db", tmp_path / "rollback.db"
-    _wal_database(wal)
-    with sqlite3.connect(rollback) as db:
-        db.execute("create table t(x)")
+    (tmp_path / "wal.db").touch()
+    (tmp_path / "wal.db-wal").touch()
+    (tmp_path / "rollback.db").touch()
 
-    assert "BEGIN; PRAGMA schema_version;" in _sqlite_backup_command(str(wal), "file:wal", "/copy")
-    for path in (rollback, tmp_path / "missing.db"):
+    command = _sqlite_backup_command(str(tmp_path / "wal.db"), "file:x", "/copy")
+    assert command == ["sqlite3", "file:x", ".timeout 5000", "BEGIN; PRAGMA schema_version;", ".backup /copy"]
+    for path in (tmp_path / "rollback.db", tmp_path / "missing.db"):
         command = _sqlite_backup_command(str(path), "file:x", "/copy")
         assert command == ["sqlite3", "file:x", ".timeout 5000", ".backup /copy"]
 
@@ -226,12 +226,16 @@ async def test_wal_copy_works_with_a_schema_this_sqlite_cannot_parse(tmp_path):
         pytest.skip("sqlite3 binary not available")
     db = tmp_path / "app.db"
     _wal_database(db)
-    with sqlite3.connect(db) as conn:
+    conn = sqlite3.connect(db)  # stays open, so the -wal file is there
+    with conn:
         conn.execute("pragma writable_schema=on")
         conn.execute(
             "insert into sqlite_master(type, name, tbl_name, rootpage, sql) values"
             " ('trigger', 'future', 't', 0, 'create trigger future after insert on t begin select from the future; end')"
         )
-    conn.close()
-    result = await _dump(tmp_path, db)
+    assert os.path.exists(f"{db}-wal")
+    try:
+        result = await _dump(tmp_path, db)
+    finally:
+        conn.close()
     assert result.status == "success", result.error

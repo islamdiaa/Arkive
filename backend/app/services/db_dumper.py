@@ -799,15 +799,6 @@ def _sqlite_mid_write(path: str) -> bool:
         return True
 
 
-def _sqlite_is_wal(path: str) -> bool:
-    """Whether the file's header says write-ahead log (both version bytes are 2)."""
-    try:
-        with open(path, "rb") as f:
-            return f.read(20)[18:] == b"\x02\x02"
-    except OSError:
-        return False
-
-
 def _sqlite_backup_command(host_path: str, source: str, copy_path: str) -> list[str]:
     """sqlite3 command that copies ``source``, a URI of ``host_path``.
 
@@ -818,9 +809,14 @@ def _sqlite_backup_command(host_path: str, source: str, copy_path: str) -> list[
     a copy of more than 100 pages never ends. One read transaction around the
     whole copy prevents both. It doesn't get in the way of the app's writes in
     that mode. With a rollback journal it would block them, so not there.
+
+    The ``-wal`` file is enough to tell the mode: it is there while an app has
+    such a database open, and in every case where the copy could hang. Don't
+    read the database's header for it: closing a file drops every lock this
+    process holds on it.
     """
     command = ["sqlite3", source, f".timeout {_SQLITE_BUSY_TIMEOUT_MS}"]
-    if _sqlite_is_wal(host_path):
+    if os.path.exists(f"{host_path}-wal"):
         # BEGIN alone reads nothing. This pragma starts the transaction and,
         # unlike a query, works with a schema this SQLite cannot parse.
         command.append("BEGIN; PRAGMA schema_version;")
