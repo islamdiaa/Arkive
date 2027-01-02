@@ -799,6 +799,30 @@ def _sqlite_mid_write(path: str) -> bool:
         return True
 
 
+def _sqlite_backup_command(host_path: str, source: str, copy_path: str) -> list[str]:
+    """sqlite3 command that copies ``source``, a URI of ``host_path``.
+
+    ``.backup`` copies 100 pages at a time and starts over when the database
+    looks changed in between. An app that writes all the time can restart it
+    again and again. And when an app closed a write-ahead-log database but left
+    its ``-shm`` file, a reader on a read-only mount sees a change every time:
+    a copy of more than 100 pages never ends. One read transaction around the
+    whole copy prevents both. It doesn't get in the way of the app's writes in
+    that mode. With a rollback journal it would block them, so not there.
+
+    The ``-wal`` file is enough to tell the mode: it is there while an app has
+    such a database open, and in every case where the copy could hang. Don't
+    read the database's header for it: closing a file drops every lock this
+    process holds on it.
+    """
+    command = ["sqlite3", source, f".timeout {_SQLITE_BUSY_TIMEOUT_MS}"]
+    if os.path.exists(f"{host_path}-wal"):
+        # BEGIN alone reads nothing. This pragma starts the transaction and,
+        # unlike a query, works with a schema this SQLite cannot parse.
+        command.append("BEGIN; PRAGMA schema_version;")
+    return [*command, f".backup {shlex.quote(copy_path)}"]
+
+
 def _file_state(path: str) -> tuple[int, int] | None:
     try:
         st = os.stat(path)
@@ -1589,8 +1613,7 @@ class DBDumper:
             # Use host sqlite3 binary — NEVER cp
             # shlex.quote() prevents injection via dump_path containing spaces/special chars
             async def _run_backup(source: str):
-                wait = f".timeout {_SQLITE_BUSY_TIMEOUT_MS}"
-                return await run_command(["sqlite3", source, wait, f".backup {shlex.quote(partial)}"])
+                return await run_command(_sqlite_backup_command(host_path, source, partial))
 
             result = await _run_backup(_sqlite_uri(host_path, "mode=rw"))
             if not _sqlite_backup_ok(result, partial):

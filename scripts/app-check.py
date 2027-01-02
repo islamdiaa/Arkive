@@ -83,8 +83,9 @@ CONTAINERS = {
     # Two containers with a database, in folders that Arkive sees under the same path.
     "c" * 64: container("c" * 64, "notes", [bind("/data/apps/notes", "/config")]),
     "e" * 64: container("e" * 64, "books", [bind("/data/apps/books", "/config")]),
+    "f" * 64: container("f" * 64, "closed", [bind("/data/apps/closed", "/config")]),
 }
-DATABASES = {"notes/notes.db": 3000, "books/books.db": 40}
+DATABASES = {"notes/notes.db": 3000, "books/books.db": 40, "closed/closed.db": 2000}
 
 
 class DockerApi(http.server.BaseHTTPRequestHandler):
@@ -188,6 +189,19 @@ def target_status(run: dict) -> dict[str, str]:
 # --------------------------------------------------------------- the checks
 
 
+def leave_closed_wal_database(path: Path) -> None:
+    """What an app can leave behind, seen through a read-only mount: the
+    database in write-ahead-log mode, an empty -wal and a -shm nobody uses."""
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.close()
+    Path(f"{path}-wal").touch()
+    Path(f"{path}-shm").write_bytes(bytes(32768))
+    for file in path.parent.iterdir():
+        file.chmod(0o444)
+    path.parent.chmod(0o555)
+
+
 def create_data() -> None:
     wanted = ("keep.txt", "sub/keep.txt", "logs/new.txt")
     excluded = ("app.log", "cache/a.bin", "sub/cache/b.bin", "logs/x/old1.txt")
@@ -203,13 +217,14 @@ def create_data() -> None:
         with sqlite3.connect(path) as db:
             db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
             db.executemany("INSERT INTO t (v) VALUES (?)", [("x" * 300,) for _ in range(rows)])
+    leave_closed_wal_database(DATA / "apps" / "closed" / "closed.db")
 
 
 def check_docker_host(app: App) -> None:
     check("the app starts with DOCKER_HOST and no socket", not Path("/var/run/docker.sock").exists())
     status, inventory = app.call("GET", "/directories/docker-mounts")
     mounts = {m["source"]: m for m in inventory["mounts"]} if status == 200 else {}
-    check("mount inventory skips a vanished container", status == 200 and inventory["container_count"] == 5, inventory)
+    check("mount inventory skips a vanished container", status == 200 and inventory["container_count"] == 6, inventory)
     check(
         "a mapped mount is accessible, an unmapped one is not",
         mounts.get("/host/data/app", {}).get("arkive_path") == f"{DATA}/app"
@@ -305,7 +320,8 @@ def check_exports(app: App) -> None:
     run = app.run_job(job["id"])
     check("the export succeeds and uploads nothing", run["status"] == "success" and not run["targets"], run)
     names = {d["container_name"] for d in run.get("databases", []) if d["status"] == "success"}
-    check("both databases are found and dumped", names == {"notes", "books"}, run)
+    check("every database is found and dumped", names == {"notes", "books", "closed"}, run)
+    check("a closed WAL database on a read-only mount is copied at once", run["duration_seconds"] < 60, run)
 
     # What the guide tells people to do with it: an external tool copies "ready".
     env = {**os.environ, "RESTIC_REPOSITORY": "/tmp/external", "RESTIC_PASSWORD": "external"}
